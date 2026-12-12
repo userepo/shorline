@@ -91,6 +91,12 @@ Ground truth cannot come from Shorline, so it comes from reading files.
 | A curve looked up in a BouncyCastle table | `ECNamedCurveTable.getParameterSpec`, `CustomNamedCurves.getByName` and the other `*NamedCurves` classes |
 | Building a class of `org.bouncycastle.crypto` or `org.bouncycastle.pqc.crypto` that runs an algorithm | Engines, digests, signers, agreements, key-derivation functions, MACs, key-pair generators |
 | A BouncyCastle call that takes an algorithm's name as a string | `new JcaContentSignerBuilder("SHA256withRSA")` |
+| Other BouncyCastle code that runs a named algorithm | Provider classes such as `new Keccak.Digest256()`, and static key derivation such as `SCrypt.generate(...)` |
+
+Two rules on what one call is:
+
+- **A class built inline as the argument of another counted class is part of that call.** `new HMac(new SHA512Digest())` is one call, HMAC with SHA-512, and `new PKCS5S2ParametersGenerator(new SHA256Digest())` is one call, PBKDF2 with HMAC-SHA256. It is named only if the whole algorithm is.
+- **A spec given to a generator in the same method counts with the generator's call,** even on another line. A spec used any other way counts on its own.
 
 Counted apart, by kind, and not in recall:
 
@@ -112,7 +118,7 @@ Counted apart, by kind, and not in recall:
 5. **Covered:** each call is also marked as going through an API that Shorline's README says it reads, or not. Recall is given over all calls and over covered calls.
 6. **Weights.** The groups are sampled at different rates, and calls in `other` files are mostly ones Shorline has no rule for, so mixing them unweighted would flatter recall. Each file stands for the files of its group that were not read: its weight is the group's size over the number read.
 7. **Pooled recall** is the weighted calls found over the weighted calls, summed over the projects. A project with more calls counts for more. Its 95% interval comes from drawing the files again with replacement, inside each project and group, 2,000 times by hash.
-8. **Each call not named gets a cause:** `other-file` (a constant in another file), `parameter` (a parameter or field), `config`, `no-rule`, `name-missing` (a name Shorline's tables lack), `wrong-name`, `wrapper` (the project's own method), `not-read` (a file Shorline skipped) or `bug`.
+8. **Each call not named gets a cause:** `other-file` (a constant in another file or library), `parameter` (a parameter or field), `config`, `no-rule`, `name-missing` (an algorithm or class name Shorline's tables lack), `wrong-name`, `wrapper` (the project's own method), `not-read` (a file Shorline skipped) or `bug`.
 
 ## The second labeler
 
