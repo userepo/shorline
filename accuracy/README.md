@@ -125,6 +125,7 @@ Counted apart, by kind, and not in recall:
 - A random tenth of each project's calls and files, drawn by hash, goes to a second labeler, who labels them without seeing the first labels.
 - The second labeler also settles every call labeled `uncertain`.
 - The results give the share of labels on which the two agree, over the blind tenth only. If they disagree on more than 5% of the calls labeled `correct`, or of those labeled `wrong`, the first labeler labels every call of that kind again.
+- The kinds counted apart are a best-effort record, `other` most of all: the agreement on recall is over calls only, and the two labelers' lists of the rest are not compared.
 
 ## Reading the results
 
