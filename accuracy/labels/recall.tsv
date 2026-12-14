@@ -332,3 +332,187 @@ cxf	0.1.0-rc.2	rt/ws/addr/src/main/java/org/apache/cxf/ws/addressing/impl/Defaul
 cxf	0.1.0-rc.2	rt/security/src/main/java/org/apache/cxf/rt/security/crypto/MessageDigestUtils.java	63	call	MessageDigest.getInstance	parameter	yes	yes	no	parameter	algo from the caller
 cxf	0.1.0-rc.2	rt/transports/http/src/main/java/org/apache/cxf/transport/http/auth/DigestAuthSupplier.java	128	random	new SecureRandom						
 cxf	0.1.0-rc.2	rt/transports/http/src/main/java/org/apache/cxf/transport/http/auth/DigestAuthSupplier.java	154	call	MessageDigest.getInstance	parameter	yes	yes	no	parameter	the challenge's algorithm, MD5 by default
+jenkins	0.1.0-rc.3	core/src/main/java/jenkins/security/RSADigitalSignatureConfidentialKey.java	53	call	Signature.getInstance	SHA256withRSA	yes	yes	no	parameter	SIGNING_ALGORITHM ("SHA256", same file) + "with" + key.getAlgorithm() of an RSAPrivateKey; reported as unknown
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/scheduler/Hash.java	82	call	MessageDigest.getInstance	MD5	yes	yes	yes		plain digest that seeds java.util.Random to spread cron times
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/util/ConsistentHash.java	323	call	MessageDigest.getInstance	SHA-256	yes	yes	yes		plain digest for consistent hashing
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/model/UpdateCenter.java	1330	call	MessageDigest.getInstance	SHA-1	yes	yes	yes		plain digest: checksum of a download, beside SHA-256 and SHA-512
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/model/UpdateCenter.java	1331	call	MessageDigest.getInstance	SHA-256	yes	yes	yes		
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/model/UpdateCenter.java	1332	call	MessageDigest.getInstance	SHA-512	yes	yes	yes		
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/model/UpdateCenter.java	1879	call	MessageDigest.getInstance	SHA-1	yes	yes	yes		plain digest: checksum of a file
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/model/UpdateCenter.java	1895	call	MessageDigest.getInstance	SHA-256	yes	yes	yes		
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/model/UpdateCenter.java	1911	call	MessageDigest.getInstance	SHA-512	yes	yes	yes		
+jenkins	0.1.0-rc.3	core/src/main/java/jenkins/agents/AgentToControllerCallable.java	81	call	Mac.getInstance	HmacSHA256	yes	yes	yes		ALGORITHM, a constant in the same file
+jenkins	0.1.0-rc.3	core/src/main/java/jenkins/agents/AgentToControllerCallable.java	82	call	KeyGenerator.getInstance	HmacSHA256	yes	yes	yes		ALGORITHM, a constant in the same file
+jenkins	0.1.0-rc.3	core/src/main/java/jenkins/agents/AgentToControllerCallable.java	193	random	new SecureRandom						
+jenkins	0.1.0-rc.3	core/src/main/java/jenkins/agents/AgentToControllerCallable.java	194	call	KeyGenerator.getInstance	AES-256	yes	yes	yes		KEY_ALGORITHM and KEY_SIZE_BITS, constants in the same file
+jenkins	0.1.0-rc.3	core/src/main/java/jenkins/agents/AgentToControllerCallable.java	229	call	Cipher.getInstance	AES/GCM/NoPadding	yes	yes	yes		ALGORITHM, a constant in the same file
+jenkins	0.1.0-rc.3	core/src/main/java/jenkins/agents/AgentToControllerCallable.java	230	key-spec	new GCMParameterSpec	AES-GCM					
+jenkins	0.1.0-rc.3	core/src/main/java/jenkins/agents/AgentToControllerCallable.java	253	call	Cipher.getInstance	AES/GCM/NoPadding	yes	yes	yes		ALGORITHM, a constant in the same file
+jenkins	0.1.0-rc.3	core/src/main/java/jenkins/agents/AgentToControllerCallable.java	254	key-spec	new GCMParameterSpec	AES-GCM					
+jenkins	0.1.0-rc.3	core/src/main/java/jenkins/util/JSONSignatureValidator.java	69	certificate	CertificateFactory.getInstance	X.509					written "X509"
+jenkins	0.1.0-rc.3	core/src/main/java/jenkins/util/JSONSignatureValidator.java	89	certificate	CertificateUtil.validatePath						org.jvnet.hudson.crypto; checks the chain against the update center's root CAs
+jenkins	0.1.0-rc.3	core/src/main/java/jenkins/util/JSONSignatureValidator.java	99	call	MessageDigest.getInstance	SHA-512	yes	yes	yes		
+jenkins	0.1.0-rc.3	core/src/main/java/jenkins/util/JSONSignatureValidator.java	100	call	Signature.getInstance	SHA512withRSA	yes	yes	yes		
+jenkins	0.1.0-rc.3	core/src/main/java/jenkins/util/JSONSignatureValidator.java	120	call	MessageDigest.getInstance	SHA-1	yes	yes	yes		written "SHA1"; plain digest of the update-center JSON, the fallback beside SHA-512
+jenkins	0.1.0-rc.3	core/src/main/java/jenkins/util/JSONSignatureValidator.java	121	call	Signature.getInstance	SHA1withRSA	yes	yes	yes		the fallback beside SHA512withRSA
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/util/Secret.java	238	call	Cipher.getInstance	parameter	yes	yes	no	parameter	algorithm from the caller of getCipher, such as AES/CBC/PKCS5Padding in Protector
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/util/Secret.java	239	call	Cipher.getInstance	parameter	yes	yes	no	parameter	algorithm from the caller of getCipher, such as AES/CBC/PKCS5Padding in Protector
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/util/Secret.java	304	other	new CryptoConfidentialKey	AES					the project's own cipher wrapper in another file; encrypts and decrypts at lines 135 and 201
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/cli/Connection.java	131	key-spec	new X509EncodedKeySpec						
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/cli/Connection.java	165	call	AlgorithmParameterGenerator.getInstance	DH	no	no	no	no-rule	size from the keySize parameter, 512 through diffieHellman(side)
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/cli/Connection.java	168	call	KeyPairGenerator.getInstance	DH	yes	yes	yes		parameters from the generator at line 165; size from the keySize parameter, 512 through diffieHellman(side)
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/cli/Connection.java	174	call	KeyFactory.getInstance	DH	yes	yes	yes		
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/cli/Connection.java	176	call	KeyFactory.getInstance	DH	yes	yes	yes		
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/cli/Connection.java	178	call	KeyPairGenerator.getInstance	DH	yes	yes	yes		parameters from the peer's public key
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/cli/Connection.java	186	call	KeyAgreement.getInstance	DH	yes	yes	yes		
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/cli/Connection.java	200	call	Cipher.getInstance	parameter	yes	yes	no	parameter	algorithm from the caller of encryptConnection
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/cli/Connection.java	204	call	Cipher.getInstance	parameter	yes	yes	no	parameter	algorithm from the caller of encryptConnection
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/cli/Connection.java	213	key-spec	new IvParameterSpec						the IV is the session key's bytes
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/cli/Connection.java	249	call	Signature.getInstance	SHA1withRSA or SHA1withDSA	yes	yes	no	parameter	"SHA1with" + detectKeyAlgorithm(key), RSA or DSA by the key's type
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/cli/Connection.java	262	call	KeyFactory.getInstance	parameter	yes	yes	no	parameter	serverKeyAlgorithm read from the peer
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/cli/Connection.java	265	call	Signature.getInstance	parameter	yes	yes	no	parameter	"SHA1with" + serverKeyAlgorithm read from the peer
+jenkins	0.1.0-rc.3	core/src/main/java/jenkins/security/RSAConfidentialKey.java	81	call	KeyPairGenerator.getInstance	RSA-2048	yes	yes	yes		initialize(2048, ...)
+jenkins	0.1.0-rc.3	core/src/main/java/jenkins/security/RSAConfidentialKey.java	82	random	ConfidentialStore.secureRandom						
+jenkins	0.1.0-rc.3	core/src/main/java/jenkins/security/RSAConfidentialKey.java	88	call	KeyFactory.getInstance	RSA	yes	yes	yes		
+jenkins	0.1.0-rc.3	core/src/main/java/jenkins/security/RSAConfidentialKey.java	89	key-spec	new PKCS8EncodedKeySpec	RSA					
+jenkins	0.1.0-rc.3	core/src/main/java/jenkins/security/RSAConfidentialKey.java	93	key-spec	new RSAPublicKeySpec	RSA					
+jenkins	0.1.0-rc.3	core/src/main/java/jenkins/security/HMACConfidentialKey.java	118	call	Mac.getInstance	HmacSHA256	yes	yes	yes		ALGORITHM, a constant in the same file
+jenkins	0.1.0-rc.3	core/src/main/java/jenkins/security/HMACConfidentialKey.java	134	call	KeyGenerator.getInstance	HmacSHA256	yes	yes	yes		ALGORITHM, a constant in the same file
+jenkins	0.1.0-rc.3	core/src/main/java/jenkins/security/HMACConfidentialKey.java	138	key-spec	new SecretKeySpec	HmacSHA256					
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/model/UsageStatistics.java	136	call	KeyFactory.getInstance	RSA	yes	yes	yes		the default key, DEFAULT_KEY_BYTES, is a 1024-bit RSA public key
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/model/UsageStatistics.java	137	key-spec	new X509EncodedKeySpec	RSA					
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/model/UsageStatistics.java	256	call	KeyGenerator.getInstance	parameter	yes	yes	no	parameter	getKeyAlgorithm(algorithm) of the constructor's algorithm; AES from getStatData
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/model/UsageStatistics.java	262	other	Secret.getCipher	parameter					the project's wrapper of Cipher.getInstance in Secret.java; AES from getStatData
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/model/UsageStatistics.java	263	key-spec	new IvParameterSpec						
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/model/UsageStatistics.java	289	key-spec	new SecretKeySpec	parameter					
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/model/UsageStatistics.java	292	other	Secret.getCipher	parameter					the project's wrapper of Cipher.getInstance in Secret.java
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/model/UsageStatistics.java	293	key-spec	new IvParameterSpec						
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/model/UsageStatistics.java	308	call	Cipher.getInstance	RSA	yes	yes	yes		RSA/ECB/PKCS1Padding by default; wraps the AES key with the 1024-bit default key
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/security/HudsonPrivateSecurityRealm.java	1006	other	extends BCryptPasswordEncoder	bcrypt					Spring Security's bcrypt, outside the JDK and BouncyCastle; the encoder outside FIPS mode
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/security/HudsonPrivateSecurityRealm.java	1095	key-spec	new PBEKeySpec						210,000 iterations, 512-bit key
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/security/HudsonPrivateSecurityRealm.java	1101	call	SecretKeyFactory.getInstance	PBKDF2WithHmacSHA512	yes	yes	yes		PBKDF2_ALGORITHM, a constant in the same file; reported with the verdict unknown, as the README's Not yet list says
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/security/HudsonPrivateSecurityRealm.java	1110	random	new SecureRandom						
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/security/HudsonPrivateSecurityRealm.java	1136	key-spec	new PBEKeySpec						
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/Util.java	667	call	MessageDigest.getInstance	MD5	yes	yes	yes		plain digest: getDigestOf, a checksum of streams, files and strings
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/Util.java	700	call	MessageDigest.getInstance	SHA-256	yes	yes	yes		toAes128Key: the first 16 bytes of the digest become an AES key
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/Util.java	705	key-spec	new SecretKeySpec	AES					
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/Util.java	2043	call	MessageDigest.getInstance	SHA-256	yes	yes	yes		
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/util/Protector.java	60	other	Secret.getCipher	AES/CBC/PKCS5Padding					the project's wrapper of Cipher.getInstance in Secret.java; ALGORITHM_MODE, a constant in this file
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/util/Protector.java	61	key-spec	new IvParameterSpec						
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/util/Protector.java	83	other	Secret.getCipher	AES/CBC/PKCS5Padding					the project's wrapper of Cipher.getInstance in Secret.java; ALGORITHM_MODE, a constant in this file
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/util/Protector.java	84	key-spec	new IvParameterSpec						
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/util/Protector.java	97	random	new SecureRandom						
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/util/Protector.java	101	call	KeyGenerator.getInstance	AES	yes	yes	yes		ALGORITHM, a constant in the same file; default key size
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/security/csrf/DefaultCrumbIssuer.java	100	call	MessageDigest.getInstance	SHA-256	yes	yes	yes		
+jenkins	0.1.0-rc.3	core/src/main/java/jenkins/security/apitoken/ApiTokenStore.java	62	random	new SecureRandom						
+jenkins	0.1.0-rc.3	core/src/main/java/jenkins/security/apitoken/ApiTokenStore.java	252	call	MessageDigest.getInstance	SHA-256	yes	yes	yes		HASH_ALGORITHM, a constant in the same file
+jenkins	0.1.0-rc.3	core/src/main/java/hudson/TcpSlaveAgentListener.java	152	other	InstanceIdentityProvider.RSA.getPublicKey	RSA					the instance identity's RSA key, from the instance-identity plugin
+jenkins	0.1.0-rc.3	core/src/main/java/jenkins/slaves/JnlpSlaveAgentProtocol4.java	86	certificate	InstanceIdentityProvider.RSA.getCertificate	RSA					the instance identity's certificate, from the instance-identity plugin
+jenkins	0.1.0-rc.3	core/src/main/java/jenkins/slaves/JnlpSlaveAgentProtocol4.java	96	keystore	KeyStore.getInstance	default type					
+jenkins	0.1.0-rc.3	core/src/main/java/jenkins/slaves/JnlpSlaveAgentProtocol4.java	111	tls	KeyManagerFactory.getInstance	default algorithm					
+jenkins	0.1.0-rc.3	core/src/main/java/jenkins/slaves/JnlpSlaveAgentProtocol4.java	120	tls	new PublicKeyMatchingX509ExtendedTrustManager						a remoting class
+jenkins	0.1.0-rc.3	core/src/main/java/jenkins/slaves/JnlpSlaveAgentProtocol4.java	126	tls	SSLContext.getInstance	TLS					
+jenkins	0.1.0-rc.3	core/src/main/java/jenkins/security/BasicApiTokenHelper.java	44	other	Util.getDigestOf	MD5					MD5 through Util.getDigestOf of an HMAC-SHA256 through HMACConfidentialKey.mac; both wrappers in other files
+netty	0.1.0-rc.3	codec-classes-quic/src/main/java/io/netty/handler/codec/quic/Hmac.java	39	random	new SecureRandom						the two HMAC keys
+netty	0.1.0-rc.3	codec-classes-quic/src/main/java/io/netty/handler/codec/quic/Hmac.java	60	key-spec	new SecretKeySpec	HmacSHA256					
+netty	0.1.0-rc.3	codec-classes-quic/src/main/java/io/netty/handler/codec/quic/Hmac.java	61	call	Mac.getInstance	HmacSHA256	yes	yes	yes		ALGORITHM, a constant in the same file
+netty	0.1.0-rc.3	handler/src/main/java/io/netty/handler/ssl/SessionIdContextBuilder.java	188	call	MessageDigest.getInstance	SHA-256	yes	yes	yes		
+netty	0.1.0-rc.3	handler/src/main/java/io/netty/handler/ssl/SessionIdContextBuilder.java	268	random	new SecureRandom						random session_id_context
+netty	0.1.0-rc.3	handler/src/main/java/io/netty/handler/ssl/PseudoRandomFunction.java	66	call	Mac.getInstance	parameter	yes	yes	no	parameter	algo from the caller; only tests call it, with HmacSha256
+netty	0.1.0-rc.3	handler/src/main/java/io/netty/handler/ssl/PseudoRandomFunction.java	67	key-spec	new SecretKeySpec	parameter					
+netty	0.1.0-rc.3	handler/src/main/java/io/netty/handler/ssl/util/SelfSignedCertificate.java	240	certificate	CertificateFactory.getInstance	X509					
+netty	0.1.0-rc.3	handler/src/main/java/io/netty/handler/ssl/util/SelfSignedCertificate.java	479	random	ThreadLocalInsecureRandom.current						an insecure PRNG unless the caller gives one; test certificates only
+netty	0.1.0-rc.3	handler/src/main/java/io/netty/handler/ssl/util/SelfSignedCertificate.java	488	call	KeyPairGenerator.getInstance	parameter	yes	yes	no	parameter	the builder's algorithm field: RSA by default, or EC; bits from a field, 2048 by default
+netty	0.1.0-rc.3	handler/src/main/java/io/netty/handler/ssl/JdkDelegatingPrivateKeyMethod.java	124	call	Signature.getInstance	parameter	yes	yes	no	parameter	jdkAlgorithm looked up in the SSL_TO_JDK_SIGNATURE_ALGORITHM map: SHA1/256/384/512withRSA, MD5andSHA1withRSA, SHA1/256/384/512withECDSA, RSASSA-PSS, EdDSA; with a provider name
+netty	0.1.0-rc.3	handler/src/main/java/io/netty/handler/ssl/JdkDelegatingPrivateKeyMethod.java	159	call	Signature.getInstance	parameter	yes	yes	no	parameter	jdkAlgorithm from the caller, a name from the same map
+netty	0.1.0-rc.3	handler/src/main/java/io/netty/handler/ssl/JdkDelegatingPrivateKeyMethod.java	186	call	Signature.getInstance	parameter	yes	yes	no	parameter	jdkAlgorithm from the caller, a name from the same map; with each provider
+netty	0.1.0-rc.3	handler/src/main/java/io/netty/handler/ssl/JdkDelegatingPrivateKeyMethod.java	241	key-spec	new PSSParameterSpec	SHA-256/384/512 with MGF1					
+netty	0.1.0-rc.3	handler/src/main/java/io/netty/handler/ssl/util/FingerprintTrustManagerFactory.java	99	tls	new X509TrustManager						trusts a certificate whose fingerprint matches, without checking its chain
+netty	0.1.0-rc.3	handler/src/main/java/io/netty/handler/ssl/util/FingerprintTrustManagerFactory.java	201	call	MessageDigest.getInstance	parameter	yes	yes	no	parameter	algorithm from the constructor: SHA1 from the deprecated constructors, else the builder's
+netty	0.1.0-rc.3	handler/src/main/java/io/netty/handler/ssl/util/FingerprintTrustManagerFactory.java	226	call	MessageDigest.getInstance	parameter	yes	yes	no	parameter	the same algorithm, per thread
+netty	0.1.0-rc.3	handler/src/main/java/io/netty/handler/ssl/util/BouncyCastleSelfSignedCertGenerator.java	46	certificate	new JcaX509v3CertificateBuilder						
+netty	0.1.0-rc.3	handler/src/main/java/io/netty/handler/ssl/util/BouncyCastleSelfSignedCertGenerator.java	49	call	new JcaContentSignerBuilder	SHA256withECDSA or SHA256WithRSAEncryption	yes	yes	no	parameter	a conditional on the algorithm parameter picks one of two literals; reported as unknown
+netty	0.1.0-rc.3	handler/src/main/java/io/netty/handler/ssl/util/BouncyCastleSelfSignedCertGenerator.java	52	certificate	new JcaX509CertificateConverter						
+netty	0.1.0-rc.3	common/src/main/java/io/netty/util/internal/NativeLibraryLoader.java	280	call	MessageDigest.getInstance	SHA-256	yes	yes	yes		
+netty	0.1.0-rc.3	common/src/main/java/io/netty/util/internal/NativeLibraryLoader.java	339	other	codesign -s -						ad-hoc signs a patched native library on macOS with the codesign tool
+netty	0.1.0-rc.3	handler/src/main/java/io/netty/handler/ssl/SslContext.java	124	certificate	CertificateFactory.getInstance	X.509					
+netty	0.1.0-rc.3	handler/src/main/java/io/netty/handler/ssl/SslContext.java	1181	key-spec	new PKCS8EncodedKeySpec						
+netty	0.1.0-rc.3	handler/src/main/java/io/netty/handler/ssl/SslContext.java	1184	other	new EncryptedPrivateKeyInfo						parses an encrypted PKCS#8 private key
+netty	0.1.0-rc.3	handler/src/main/java/io/netty/handler/ssl/SslContext.java	1186	call	SecretKeyFactory.getInstance	parameter	yes	yes	no	parameter	pbeAlgorithm read from the encrypted key: its PBES2 parameters or its algorithm name
+netty	0.1.0-rc.3	handler/src/main/java/io/netty/handler/ssl/SslContext.java	1187	key-spec	new PBEKeySpec						
+netty	0.1.0-rc.3	handler/src/main/java/io/netty/handler/ssl/SslContext.java	1190	call	Cipher.getInstance	parameter	yes	yes	no	parameter	pbeAlgorithm read from the encrypted key
+netty	0.1.0-rc.3	handler/src/main/java/io/netty/handler/ssl/SslContext.java	1234	keystore	KeyStore.getInstance	parameter					the default type when none is given
+netty	0.1.0-rc.3	handler/src/main/java/io/netty/handler/ssl/SslContext.java	1303	call	KeyFactory.getInstance	RSA	yes	yes	yes		
+netty	0.1.0-rc.3	handler/src/main/java/io/netty/handler/ssl/SslContext.java	1306	call	KeyFactory.getInstance	DSA	yes	yes	yes		
+netty	0.1.0-rc.3	handler/src/main/java/io/netty/handler/ssl/SslContext.java	1309	call	KeyFactory.getInstance	EC	yes	yes	yes		
+netty	0.1.0-rc.3	handler/src/main/java/io/netty/handler/ssl/SslContext.java	1360	certificate	CertificateFactory.getInstance	X.509					
+netty	0.1.0-rc.3	handler/src/main/java/io/netty/handler/ssl/SslContext.java	1391	keystore	KeyStore.getInstance	parameter					the default type when none is given
+netty	0.1.0-rc.3	handler/src/main/java/io/netty/handler/ssl/SslContext.java	1403	tls	TrustManagerFactory.getInstance	default algorithm					
+netty	0.1.0-rc.3	handler/src/main/java/io/netty/handler/ssl/SslContext.java	1449	tls	KeyManagerFactory.getInstance	parameter					the default algorithm when none is given
+netty	0.1.0-rc.3	codec-http/src/main/java/io/netty/handler/codec/http/websocketx/WebSocketUtil.java	37	call	MessageDigest.getInstance	MD5	yes	yes	yes		the hixie-76 (draft 00) WebSocket handshake
+netty	0.1.0-rc.3	codec-http/src/main/java/io/netty/handler/codec/http/websocketx/WebSocketUtil.java	52	call	MessageDigest.getInstance	SHA-1	yes	yes	yes		SHA1; the WebSocket accept key
+netty	0.1.0-rc.3	codec-http/src/main/java/io/netty/handler/codec/http/websocketx/WebSocketUtil.java	112	random	ThreadLocalRandom.nextBytes						not a CSPRNG; WebSocket keys and masks
+nifi	0.1.0-rc.3	nifi-extension-bundles/nifi-standard-services/nifi-record-serialization-services-bundle/nifi-record-serialization-services/src/main/java/org/apache/nifi/schema/inference/VolatileSchemaCache.java	123	call	MessageDigest.getInstance	SHA-256	yes	yes	yes		schema cache identifier
+nifi	0.1.0-rc.3	c2/c2-client-bundle/c2-client-service/src/main/java/org/apache/nifi/c2/client/service/ManifestHashProvider.java	59	call	MessageDigest.getInstance	SHA-512	yes	yes	yes		manifest hash
+nifi	0.1.0-rc.3	nifi-commons/nifi-security-crypto-key/src/main/java/org/apache/nifi/security/crypto/key/argon2/Argon2DerivedKeyProvider.java	50	call	new Argon2BytesGenerator	Argon2id	no	no	no	no-rule	type ARGON2_id and version 1.3 from the Argon2Parameters built in getParameters
+nifi	0.1.0-rc.3	nifi-commons/nifi-security-crypto-key/src/main/java/org/apache/nifi/security/crypto/key/argon2/Argon2DerivedKeyProvider.java	63	key-spec	new Argon2Parameters.Builder	Argon2id					memory, iterations, parallelism and salt from the spec
+nifi	0.1.0-rc.3	nifi-extension-bundles/nifi-aws-bundle/nifi-aws-processors/src/main/java/org/apache/nifi/processors/aws/s3/encryption/StandardS3EncryptionService.java	280	call	MessageDigest.getInstance	MD5	yes	yes	yes		plain digest: MD5 of the SSE-C customer key, which the S3 API requires
+nifi	0.1.0-rc.3	nifi-extension-bundles/nifi-protobuf-bundle/nifi-protobuf-services/src/main/java/org/apache/nifi/services/protobuf/StandardProtobufWriter.java	418	call	MessageDigest.getInstance	SHA-256	yes	yes	yes		schema identifier
+nifi	0.1.0-rc.3	nifi-commons/nifi-property-encryptor/src/main/java/org/apache/nifi/encrypt/KeyedCipherPropertyEncryptor.java	46	random	new SecureRandom						
+nifi	0.1.0-rc.3	nifi-commons/nifi-property-encryptor/src/main/java/org/apache/nifi/encrypt/KeyedCipherPropertyEncryptor.java	101	call	Cipher.getInstance	AES-GCM	yes	yes	yes		AES/GCM/NoPadding, CIPHER_ALGORITHM, a constant in the same file
+nifi	0.1.0-rc.3	nifi-commons/nifi-property-encryptor/src/main/java/org/apache/nifi/encrypt/KeyedCipherPropertyEncryptor.java	102	key-spec	new GCMParameterSpec	AES-GCM					128-bit tag
+nifi	0.1.0-rc.3	nifi-extension-bundles/nifi-aws-bundle/nifi-aws-kinesis/src/main/java/org/apache/nifi/processors/aws/kinesis/ProducerLibraryDeaggregator.java	123	call	MessageDigest.getInstance	MD5	yes	yes	yes		plain digest: MD5 trailer the KPL aggregation format requires
+nifi	0.1.0-rc.3	nifi-commons/nifi-utils/src/main/java/org/apache/nifi/util/security/MessageDigestUtils.java	75	call	MessageDigest.getInstance	SHA-256	yes	yes	yes		DIGEST_ALGORITHM, a constant in the same file
+nifi	0.1.0-rc.3	nifi-extension-bundles/nifi-github-bundle/nifi-github-extensions/src/main/java/org/apache/nifi/github/StandardPrivateKeyReader.java	57	key-spec	new PKCS1EncodedPrivateKey	RSA					the project's own PrivateKey class holding a PKCS #1 key
+nifi	0.1.0-rc.3	nifi-extension-bundles/nifi-github-bundle/nifi-github-extensions/src/main/java/org/apache/nifi/github/StandardPrivateKeyReader.java	58	call	KeyFactory.getInstance	RSA	yes	yes	yes		RSA_ALGORITHM, a constant in the same file
+nifi	0.1.0-rc.3	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-key-service/src/main/java/org/apache/nifi/key/service/reader/EncryptedPrivateKeyDecryptor.java	127	key-spec	new PBEKeySpec	PBKDF2					
+nifi	0.1.0-rc.3	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-key-service/src/main/java/org/apache/nifi/key/service/reader/EncryptedPrivateKeyDecryptor.java	129	call	SecretKeyFactory.getInstance	parameter	yes	yes	no	parameter	keyDerivationAlgorithm: PBKDF2WithHmacSHA1 by default, or the PBKDF2 PRF the key file names by OID (names in the same file); reported as unknown
+nifi	0.1.0-rc.3	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-key-service/src/main/java/org/apache/nifi/key/service/reader/EncryptedPrivateKeyDecryptor.java	141	call	Cipher.getInstance	parameter	yes	yes	no	parameter	%s/CBC/PKCS5Padding with AES or DESede from PrivateKeyCipherAlgorithm, by the key file's PBES2 scheme
+nifi	0.1.0-rc.3	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-key-service/src/main/java/org/apache/nifi/key/service/reader/EncryptedPrivateKeyDecryptor.java	142	key-spec	new SecretKeySpec	parameter					AES or DESede
+nifi	0.1.0-rc.3	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-key-service/src/main/java/org/apache/nifi/key/service/reader/EncryptedPrivateKeyDecryptor.java	142	key-spec	new IvParameterSpec						
+nifi	0.1.0-rc.3	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-key-service/src/main/java/org/apache/nifi/key/service/reader/EncryptedPrivateKeyDecryptor.java	152	other	new EncryptedPrivateKeyInfo	parameter					parses a PKCS #8 encrypted private key
+nifi	0.1.0-rc.3	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-key-service/src/main/java/org/apache/nifi/key/service/reader/EncryptedPrivateKeyDecryptor.java	158	key-spec	new PBEKeySpec	parameter					
+nifi	0.1.0-rc.3	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-key-service/src/main/java/org/apache/nifi/key/service/reader/EncryptedPrivateKeyDecryptor.java	160	call	SecretKeyFactory.getInstance	parameter	yes	yes	no	parameter	privateKeyInfo.getAlgName(): the key file's PBES1 algorithm
+nifi	0.1.0-rc.3	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-key-service/src/main/java/org/apache/nifi/key/service/reader/EncryptedPrivateKeyDecryptor.java	161	call	Cipher.getInstance	parameter	yes	yes	no	parameter	privateKeyInfo.getAlgName(): the key file's PBES1 algorithm
+nifi	0.1.0-rc.3	nifi-extension-bundles/nifi-protobuf-bundle/nifi-protobuf-services/src/main/java/org/apache/nifi/services/protobuf/StandardProtobufReader.java	291	call	MessageDigest.getInstance	SHA-256	yes	yes	yes		schema identifier
+nifi	0.1.0-rc.3	nifi-commons/nifi-security-cert-builder/src/main/java/org/apache/nifi/security/cert/builder/StandardCertificateBuilder.java	76	other	DER AlgorithmIdentifier	SHA256withRSA					OID 1.2.840.113549.1.1.11 written into the certificate for the signature on line 164
+nifi	0.1.0-rc.3	nifi-commons/nifi-security-cert-builder/src/main/java/org/apache/nifi/security/cert/builder/StandardCertificateBuilder.java	119	certificate	CertificateFactory.getInstance	X.509					
+nifi	0.1.0-rc.3	nifi-commons/nifi-security-cert-builder/src/main/java/org/apache/nifi/security/cert/builder/StandardCertificateBuilder.java	164	call	Signature.getInstance	SHA256withRSA	yes	yes	yes		SIGNATURE_ALGORITHM, a constant in the same file
+nifi	0.1.0-rc.3	nifi-commons/nifi-uuid5/src/main/java/org/apache/nifi/uuid5/Uuid5Util.java	84	call	MessageDigest.getInstance	SHA-1	yes	yes	yes		plain digest for a version 5 UUID (RFC 4122)
+nifi	0.1.0-rc.3	nifi-bootstrap/src/main/java/org/apache/nifi/bootstrap/property/SecurityApplicationPropertyHandler.java	108	other	new StandardCertificateBuilder	SHA256withRSA					the project's own certificate builder; its Signature call is in StandardCertificateBuilder.java
+nifi	0.1.0-rc.3	nifi-bootstrap/src/main/java/org/apache/nifi/bootstrap/property/SecurityApplicationPropertyHandler.java	209	keystore	KeyStore.getInstance	parameter					
+nifi	0.1.0-rc.3	nifi-bootstrap/src/main/java/org/apache/nifi/bootstrap/property/SecurityApplicationPropertyHandler.java	262	call	KeyPairGenerator.getInstance	RSA-4096	yes	yes	yes		KEY_ALGORITHM and KEY_SIZE, constants in the same file; initialize on line 267
+nifi	0.1.0-rc.3	nifi-bootstrap/src/main/java/org/apache/nifi/bootstrap/property/SecurityApplicationPropertyHandler.java	272	random	new SecureRandom						keystore passwords
+nifi	0.1.0-rc.3	nifi-bootstrap/src/main/java/org/apache/nifi/bootstrap/property/SecurityApplicationPropertyHandler.java	280	call	MessageDigest.getInstance	SHA-256	yes	yes	yes		certificate fingerprint for the log
+nifi	0.1.0-rc.3	nifi-extension-bundles/nifi-iceberg-bundle/nifi-iceberg-gcs/src/main/java/org/apache/nifi/services/iceberg/gcs/KeyDigestProvider.java	37	call	MessageDigest.getInstance	SHA-256	yes	yes	yes		SHA-256 of a customer-supplied encryption key for GCS
+nifi	0.1.0-rc.3	nifi-extension-bundles/nifi-snowflake-bundle/nifi-snowflake-services/src/main/java/org/apache/nifi/snowflake/service/RSAKeyAuthorizationProvider.java	162	call	MessageDigest.getInstance	SHA-256	yes	yes	yes		public key fingerprint
+nifi	0.1.0-rc.3	nifi-extension-bundles/nifi-snowflake-bundle/nifi-snowflake-services/src/main/java/org/apache/nifi/snowflake/service/RSAKeyAuthorizationProvider.java	184	call	Signature.getInstance	SHA256withRSA	yes	yes	yes		signs an RS256 JWT
+nifi	0.1.0-rc.3	nifi-extension-bundles/nifi-snowflake-bundle/nifi-snowflake-services/src/main/java/org/apache/nifi/snowflake/service/RSAKeyAuthorizationProvider.java	194	call	KeyFactory.getInstance	parameter	yes	yes	no	parameter	rsaPrivateKey.getAlgorithm(), RSA for the RSAPrivateCrtKey argument
+nifi	0.1.0-rc.3	nifi-extension-bundles/nifi-snowflake-bundle/nifi-snowflake-services/src/main/java/org/apache/nifi/snowflake/service/RSAKeyAuthorizationProvider.java	197	key-spec	new RSAPublicKeySpec	RSA					
+nifi	0.1.0-rc.3	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-key-service/src/main/java/org/apache/nifi/key/service/reader/StandardPrivateKeyReader.java	151	call	KeyFactory.getInstance	parameter	yes	yes	no	parameter	keyAlgorithm from the PKCS #8 key's OID through KEY_ALGORITHMS: RSA, RSASSA-PSS, EC, DSA, X25519, X448, Ed25519 or Ed448
+nifi	0.1.0-rc.3	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-key-service/src/main/java/org/apache/nifi/key/service/reader/StandardPrivateKeyReader.java	152	key-spec	new PKCS8EncodedKeySpec	parameter					
+nifi	0.1.0-rc.3	nifi-commons/nifi-expression-language/src/main/java/org/apache/nifi/attribute/expression/language/evaluation/functions/HashEvaluator.java	32	other	Security.getAlgorithms	MessageDigest					lists the providers' digest names for an error message
+nifi	0.1.0-rc.3	nifi-commons/nifi-expression-language/src/main/java/org/apache/nifi/attribute/expression/language/evaluation/functions/HashEvaluator.java	62	call	MessageDigest.getInstance	parameter	yes	yes	no	parameter	algorithm from the expression language hash() argument
+nifi	0.1.0-rc.3	nifi-commons/nifi-security-crypto-key/src/main/java/org/apache/nifi/security/crypto/key/pbkdf2/Pbkdf2DerivedKeyProvider.java	60	key-spec	new PBEKeySpec	PBKDF2					
+nifi	0.1.0-rc.3	nifi-commons/nifi-security-crypto-key/src/main/java/org/apache/nifi/security/crypto/key/pbkdf2/Pbkdf2DerivedKeyProvider.java	73	call	SecretKeyFactory.getInstance	PBKDF2WithHmacSHA512	yes	yes	yes		ALGORITHM, a constant in the same file; reported with the verdict unknown, as the README says
+nifi	0.1.0-rc.3	nifi-commons/nifi-security-cert-builder/src/main/java/org/apache/nifi/security/cert/builder/DerEncoder.java	150	call	MessageDigest.getInstance	SHA-1	yes	yes	yes		plain digest for the subject and authority key identifiers (RFC 5280)
+nifi	0.1.0-rc.3	nifi-framework-bundle/nifi-framework/nifi-web/nifi-web-security/src/main/java/org/apache/nifi/web/security/jwt/key/command/KeyGenerationCommand.java	63	call	KeyPairGenerator.getInstance	EC secp384r1	yes	yes	yes		curve from Nimbus Curve.P_384.getStdName() in the ECGenParameterSpec on line 64, a constant of another library; reported as EC with no curve, and the spec again on line 64
+nifi	0.1.0-rc.3	nifi-framework-bundle/nifi-framework/nifi-web/nifi-web-security/src/main/java/org/apache/nifi/web/security/jwt/key/command/KeyGenerationCommand.java	83	other	new ECDSASigner	ES384					Nimbus JOSE signer, outside the JDK and BouncyCastle
+nifi	0.1.0-rc.3	nifi-extension-bundles/nifi-azure-bundle/nifi-azure-reporting-task/src/main/java/org/apache/nifi/reporting/azure/loganalytics/AbstractAzureLogAnalyticsReportingTask.java	154	call	Mac.getInstance	HMAC-SHA256	yes	yes	yes		HMAC_SHA256_ALG, a constant in the same file
+nifi	0.1.0-rc.3	nifi-extension-bundles/nifi-azure-bundle/nifi-azure-reporting-task/src/main/java/org/apache/nifi/reporting/azure/loganalytics/AbstractAzureLogAnalyticsReportingTask.java	155	key-spec	new SecretKeySpec	HmacSHA256					
+nifi	0.1.0-rc.3	nifi-extension-bundles/nifi-standard-bundle/nifi-standard-processors/src/main/java/org/apache/nifi/processors/standard/hash/HashService.java	212	call	MessageDigest.getInstance	parameter	yes	yes	no	parameter	algorithm.getName() of the HashAlgorithm enum: MD2, MD5, SHA-1, SHA-2 or SHA-3
+nifi	0.1.0-rc.3	nifi-extension-bundles/nifi-standard-bundle/nifi-standard-processors/src/main/java/org/apache/nifi/processors/standard/hash/HashService.java	220	call	new Blake2bDigest	BLAKE2b	no	no	no	no-rule	size 160, 256, 384 or 512 bits from the HashAlgorithm enum; the rc.3 README lists BouncyCastle digests other than MD2 to RIPEMD-160 as not read
+nifi	0.1.0-rc.3	nifi-extension-bundles/nifi-standard-bundle/nifi-standard-processors/src/main/java/org/apache/nifi/processors/standard/hash/HashService.java	229	call	new Blake2bDigest	BLAKE2b	no	no	no	no-rule	size 160, 256, 384 or 512 bits from the HashAlgorithm enum; the rc.3 README lists BouncyCastle digests other than MD2 to RIPEMD-160 as not read
+nifi	0.1.0-rc.3	nifi-framework-bundle/nifi-framework/nifi-web/nifi-web-security/src/main/java/org/apache/nifi/web/security/jwt/key/service/StandardVerificationKeyService.java	169	key-spec	new X509EncodedKeySpec	parameter					
+nifi	0.1.0-rc.3	nifi-framework-bundle/nifi-framework/nifi-web/nifi-web-security/src/main/java/org/apache/nifi/web/security/jwt/key/service/StandardVerificationKeyService.java	172	call	KeyFactory.getInstance	parameter	yes	yes	no	parameter	algorithm stored with the key; EC for the keys KeyGenerationCommand makes
+nifi	0.1.0-rc.3	nifi-extension-bundles/nifi-cipher-bundle/nifi-cipher-processors/src/main/java/org/apache/nifi/processors/cipher/VerifyContentMAC.java	160	key-spec	new SecretKeySpec	parameter					
+nifi	0.1.0-rc.3	nifi-extension-bundles/nifi-cipher-bundle/nifi-cipher-processors/src/main/java/org/apache/nifi/processors/cipher/VerifyContentMAC.java	239	call	Mac.getInstance	parameter	yes	yes	no	parameter	macAlgorithm property: HmacSHA256 or HmacSHA512, constants on lines 73 and 74 that Shorline reports as constants
+nifi	0.1.0-rc.3	nifi-stateless/nifi-stateless-bundle/nifi-stateless-engine/src/main/java/org/apache/nifi/stateless/config/SslConfigurationUtil.java	57	tls	TlsPlatform.getLatestProtocol						the project's own helper
+nifi	0.1.0-rc.3	nifi-stateless/nifi-stateless-bundle/nifi-stateless-engine/src/main/java/org/apache/nifi/stateless/config/SslConfigurationUtil.java	80	tls	new StandardSslContextBuilder						the project's own SSLContext builder
+nifi	0.1.0-rc.3	nifi-stateless/nifi-stateless-bundle/nifi-stateless-engine/src/main/java/org/apache/nifi/stateless/config/SslConfigurationUtil.java	98	keystore	new StandardKeyStoreBuilder	parameter					the project's own builder; trust store type from the config
+nifi	0.1.0-rc.3	nifi-stateless/nifi-stateless-bundle/nifi-stateless-engine/src/main/java/org/apache/nifi/stateless/config/SslConfigurationUtil.java	113	keystore	new StandardKeyStoreBuilder	parameter					the project's own builder; key store type from the config
+nifi	0.1.0-rc.3	nifi-extension-bundles/nifi-standard-bundle/nifi-standard-processors/src/main/java/org/apache/nifi/processors/standard/PutEmail.java	178	tls	javax.net.ssl.SSLSocketFactory						default SMTP socket factory; STARTTLS set by a property
+nifi	0.1.0-rc.3	nifi-extension-bundles/nifi-pgp-bundle/nifi-pgp-service-api/src/main/java/org/apache/nifi/pgp/service/api/PGPPrivateKeyService.java	34	other	PGPPrivateKey	OpenPGP					interface returns a BouncyCastle OpenPGP private key; no algorithm chosen
+nifi	0.1.0-rc.3	nifi-registry/nifi-registry-core/nifi-registry-web-api/src/main/java/org/apache/nifi/registry/web/security/authentication/x509/X509IdentityProvider.java	174	certificate	X509Certificate.checkValidity						validity dates of the TLS client certificate
+nifi	0.1.0-rc.3	nifi-extension-bundles/nifi-snowflake-bundle/nifi-snowflake-services/src/main/java/org/apache/nifi/snowflake/service/SnowflakeComputingConnectionPool.java	333	other	Snowflake JDBC private_key_base64	RSA					private key handed to the Snowflake driver for key-pair JWT authentication
+nifi	0.1.0-rc.3	nifi-commons/nifi-security-kerberos/src/main/java/org/apache/nifi/security/krb/KerberosAction.java	57	other	KerberosUser.login	Kerberos					the project's own Kerberos login wrapper

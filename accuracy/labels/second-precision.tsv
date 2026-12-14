@@ -39,3 +39,9 @@ cca7639a39de	netty	0.1.0-rc.3	handler/src/main/java/io/netty/handler/ssl/SslCont
 4658788dc696	nifi	0.1.0-rc.3	nifi-extension-bundles/nifi-snowflake-bundle/nifi-snowflake-services/src/test/java/org/apache/nifi/snowflake/service/SnowpipeIngestClientTest.java	272	java/jca/key-pair-generator	KeyPairGenerator.getInstance	RSA	quantum-vulnerable/rsa			
 60ec171eff91	nifi	0.1.0-rc.3	nifi-extension-bundles/nifi-standard-services/nifi-oauth2-provider-bundle/nifi-oauth2-provider-service/src/main/java/org/apache/nifi/oauth2/JWTBearerOAuth2AccessTokenProvider.java	576	java/jca/message-digest	MessageDigest.getInstance	SHA-256	fine			
 f0ef6e2ece6a	nifi	0.1.0-rc.3	nifi-registry/nifi-registry-core/nifi-registry-flow-diff/src/main/java/org/apache/nifi/registry/flow/diff/StandardRebaseEngine.java	177	java/jca/message-digest	MessageDigest.getInstance	SHA-256	fine			
+753ced88f8a6	jenkins	0.1.0-rc.3	core/src/main/java/hudson/model/UsageStatistics.java	136	java/jca/key-factory	KeyFactory.getInstance	RSA	quantum-vulnerable/rsa			
+9e72c310a180	jenkins	0.1.0-rc.3	core/src/main/java/hudson/cli/Connection.java	186	java/jca/key-agreement	KeyAgreement.getInstance	DH	quantum-vulnerable/dh			
+23e149dd99a5	jenkins	0.1.0-rc.3	core/src/main/java/hudson/cli/Connection.java	168	java/jca/key-pair-generator	KeyPairGenerator.getInstance	DH	quantum-vulnerable/dh			
+4dd2b6da45f5	jenkins	0.1.0-rc.3	core/src/main/java/hudson/cli/Connection.java	176	java/jca/key-factory	KeyFactory.getInstance	DH	quantum-vulnerable/dh			
+63ea52af8d42	jenkins	0.1.0-rc.3	core/src/main/java/hudson/cli/Connection.java	174	java/jca/key-factory	KeyFactory.getInstance	DH	quantum-vulnerable/dh			
+51212f4c52b0	jenkins	0.1.0-rc.3	core/src/main/java/hudson/cli/Connection.java	178	java/jca/key-pair-generator	KeyPairGenerator.getInstance	DH	quantum-vulnerable/dh			
