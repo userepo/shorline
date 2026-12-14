@@ -24,12 +24,12 @@ wildfly-elytron	http/oidc/src/main/java/org/wildfly/security/http/oidc/TokenVali
 wildfly-elytron	http/sso/src/main/java/org/wildfly/security/http/util/sso/DefaultSingleSignOnSessionFactory.java	2
 wildfly-elytron	jose/jwk/src/main/java/org/wildfly/security/jose/jwk/JWKUtil.java	1
 wildfly-elytron	sasl/gs2/src/main/java/org/wildfly/security/sasl/gs2/Gs2SaslClient.java	0
-jenkins	core/src/main/java/hudson/triggers/SlowTriggerAdminMonitor.java	
-jenkins	core/src/main/java/hudson/util/ConsistentHash.java	
-jenkins	core/src/main/java/hudson/util/Protector.java	
-netty	common/src/main/java/io/netty/util/internal/logging/Log4J2Logger.java	
-netty	transport/src/main/java/io/netty/channel/DefaultChannelPipeline.java	
-nifi	nifi-commons/nifi-metrics/src/main/java/org/apache/nifi/metrics/jvm/JmxJvmMetrics.java	
-nifi	nifi-commons/nifi-security-crypto-key/src/main/java/org/apache/nifi/security/crypto/key/argon2/Argon2DerivedKeyProvider.java	
-nifi	nifi-extension-bundles/nifi-pgp-bundle/nifi-pgp-service-api/src/main/java/org/apache/nifi/pgp/service/api/PGPPrivateKeyService.java	
-nifi	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-key-service/src/main/java/org/apache/nifi/key/service/reader/EncryptedPrivateKeyDecryptor.java	
+jenkins	core/src/main/java/hudson/triggers/SlowTriggerAdminMonitor.java	0
+jenkins	core/src/main/java/hudson/util/ConsistentHash.java	1
+jenkins	core/src/main/java/hudson/util/Protector.java	1
+netty	common/src/main/java/io/netty/util/internal/logging/Log4J2Logger.java	0
+netty	transport/src/main/java/io/netty/channel/DefaultChannelPipeline.java	0
+nifi	nifi-commons/nifi-metrics/src/main/java/org/apache/nifi/metrics/jvm/JmxJvmMetrics.java	0
+nifi	nifi-commons/nifi-security-crypto-key/src/main/java/org/apache/nifi/security/crypto/key/argon2/Argon2DerivedKeyProvider.java	1
+nifi	nifi-extension-bundles/nifi-pgp-bundle/nifi-pgp-service-api/src/main/java/org/apache/nifi/pgp/service/api/PGPPrivateKeyService.java	0
+nifi	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-key-service/src/main/java/org/apache/nifi/key/service/reader/EncryptedPrivateKeyDecryptor.java	4
