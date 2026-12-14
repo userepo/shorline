@@ -1,6 +1,6 @@
 # Accuracy
 
-How often Shorline is right, measured by hand on public Java projects. This folder holds the method, the projects, the scripts and, once the run is done, the labels and the results. Everything here was fixed before any new project was scanned: the rules for labels, the projects and their commits, and the seed of every random draw.
+How often Shorline is right, measured by hand on public Java projects. This folder holds the method, the projects, the scripts and, once the run is done, the labels and the results. Everything here was fixed before any new project was scanned: the rules for labels, the projects and their commits, and the seed of every random draw. The few changes made since are listed under [Changes after the first scan](#changes-after-the-first-scan).
 
 ## What is measured
 
@@ -29,6 +29,14 @@ How often Shorline is right, measured by hand on public Java projects. This fold
 | `reserve` | New. Scanned only if the held-back projects fall short of the aim after a second round of fixes |
 
 The headline is all new projects when the first results lead to no fixes. When they do, the headline is the held-back projects on the release with the fixes, with the earlier numbers beside it, and the first projects scanned again are marked as seen during the fixes.
+
+**A project scanned again with a later build** keeps its commit and the files drawn for recall:
+
+- **The draw is made again** over the new scan. A call's key leaves out the build, so a call keeps its place in the order. A new call can push an earlier one out of a group that has a limit.
+- **A first label is copied from the earlier build only when nothing about the call changed:** its group, path, line, rule, symbol and algorithm, the SARIF results on its line, and its occurrence in the CBOM, apart from rules that other calls add to a component it shares. Every other call is labeled anew.
+- **The second labeler's tenth is drawn again** for the new build, so it can take calls whose first label was copied.
+- **Each call listed for recall gets a row for the new build,** with `found`, `named` and `covered` set from the new scan and the new build's README.
+- **The known projects are scanned again too.** Their row stays apart and is never the headline.
 
 Each commit is the head of the project's default branch when the list was made, early on 11 Dec 2026 (UTC), or, for the known projects, the commit already in use.
 
@@ -63,7 +71,7 @@ A pattern matches one directory per part, from the repository's root: `*` matche
 
 | Label | When |
 | --- | --- |
-| `correct` | All three hold: the line calls or builds the API the finding names, with the real class (`java.security`, `javax.crypto` or `org.bouncycastle`, by import or by full name); the algorithm is the one the code selects; and the verdict is the one Shorline's policy gives that algorithm as the code uses it |
+| `correct` | All three hold: the line calls or builds the API the finding names, with the real class (`java.security`, `javax.crypto` or `org.bouncycastle`, by import or by full name); the algorithm is the one the code selects; and the verdict is the one Shorline's policy gives that algorithm as the code uses it, read with the rules on verdicts below |
 | `wrong` | Anything else, with a reason: `class` (a class of the same name from another package), `algorithm`, `verdict`, `repeat` (an exact repeat of another finding) or `other` |
 | `uncertain` | The labeler cannot settle it. The second labeler settles it, giving a reason if it is wrong; if neither can, it counts as wrong, with the reason `unsettled` |
 
@@ -71,12 +79,13 @@ A pattern matches one directory per part, from the repository's root: `*` matche
 - **Details** (key size, curve, mode, padding, digest) are scored apart: `right`, `wrong` (any detail wrong) or `none` (none reported).
 - **The policy is not on trial.** Precision covers finding the call and applying the policy as written. The labels give the algorithm of every call checked, for anyone who disputes the policy itself.
 
-**Two rules on verdicts,** since the same hash can be weak in one place and not in another:
+**Three rules on verdicts.** The first two are needed since the same hash can be weak in one place and not in another. The third is for keys the policy rates by size:
 
 | Case | Label |
 | --- | --- |
 | A broken hash that the code passes, as an object or a name, to a construction the policy rates as not weak when named, such as HMAC, a key-derivation function or PBKDF2 | `wrong`: Shorline contradicts its own policy, since `PBKDF2WithHmacSHA1` by name is not weak |
 | A broken hash used as a plain digest, for any purpose, such as SHA-1 for a cache key; a hash the code feeds into a loop of its own counts as this | `correct`, with a note. It is still SHA-1 in the inventory, and the notes show how many alerts a team would likely dismiss |
+| A key the policy rates by its size, such as RSA, DSA or DH, whose size Shorline does not report | `correct` as `quantum-vulnerable`, with a note that gives the size where the code shows one. The policy rates a key `weak-now` only where Shorline can read its size, so this is the policy's verdict even when the key in use is under 2048 bits. The results count these calls, and also give precision with them counted as wrong |
 
 ## Recall
 
@@ -115,7 +124,7 @@ Counted apart, by kind, and not in recall:
 2. **Sample:** 25 `likely` and 10 `other` files for each project, drawn by hash, or all of a group that has fewer.
 3. **Label first.** The labeler reads each file and lists every call that counts, whether Shorline has a rule for it or not. Only then does the labeler open Shorline's output for that file. A call's line is the line where its expression starts, as Shorline reports it: for `MessageDigest` on one line and `.getInstance("SHA-1")` on the next, the line of `MessageDigest`, though javac's errors and stack traces give the line of `.getInstance`.
 4. **Found:** Shorline reports something at that line. **Named:** it reports the right algorithm there. A wrong algorithm counts as found, not named. `score.py score --scans` checks every `found` against the scan of its build.
-5. **Covered:** each call is also marked as going through an API that Shorline's README says it reads, or not. Recall is given over all calls and over covered calls.
+5. **Covered:** each call is also marked as going through an API that the README of the build measured says Shorline reads, or not. Recall is given over all calls and over covered calls.
 6. **Weights.** The groups are sampled at different rates, and calls in `other` files are mostly ones Shorline has no rule for, so mixing them unweighted would flatter recall. Each file stands for the files of its group that were not read: its weight is the group's size over the number read.
 7. **Pooled recall** is the weighted calls found over the weighted calls, summed over the projects. A project with more calls counts for more. Its 95% interval comes from drawing the files again with replacement, inside each project and group, 2,000 times by hash.
 8. **Each call not named gets a cause:** `other-file` (a constant in another file or library), `parameter` (a parameter or field), `config`, `no-rule`, `name-missing` (an algorithm or class name Shorline's tables lack), `wrong-name`, `wrapper` (the project's own method), `not-read` (a file Shorline skipped) or `bug`.
@@ -123,8 +132,9 @@ Counted apart, by kind, and not in recall:
 ## The second labeler
 
 - A random tenth of each project's calls and files, drawn by hash, goes to a second labeler, who labels them without seeing the first labels.
-- The second labeler also settles every call labeled `uncertain`.
+- The second labeler also settles every call labeled `uncertain`. A settled call rests on one labeler's judgment, not two, so the results say how many there are.
 - The results give the share of labels on which the two agree, over the blind tenth only. If they disagree on more than 5% of the calls labeled `correct`, or of those labeled `wrong`, the first labeler labels every call of that kind again.
+- Where a project is scanned again, agreement is given for each build. Pooling the builds can count one call twice, since a copied label can fall in the tenth of both. Calls listed in shared files are compared at the project's first build only.
 - The kinds counted apart are a best-effort record, `other` most of all: the agreement on recall is over calls only, and the two labelers' lists of the rest are not compared.
 
 ## Reading the results
@@ -136,6 +146,16 @@ Counted apart, by kind, and not in recall:
 - Where a project passes algorithm names through fields or parameters, "found" is high and "named" much lower. Both are reported.
 - Every result names the Shorline build and each project's commit.
 - **The tables end with a receipt:** the SHA-256 of `score.py`, `projects.tsv`, each label file and, with `--scans`, each binary and scan in the folders given. The same files give the same tables, so anyone holding them can tell the tables are theirs. Text files are hashed with CRLF line ends read as LF, as git stores them. A scan run again with the same binary at the same commit gives the same SARIF file. The CBOM's hash leaves out its serial number and timestamp, which change on every scan, and is taken over its JSON with sorted keys and no spaces.
+
+## Changes after the first scan
+
+The first new projects were scanned on 12 Dec 2026. What changed in this method since:
+
+| Date | Change | Why |
+| --- | --- | --- |
+| 13 Dec 2026 | The line that the kinds counted apart are a best-effort record | The two labelers' lists of uses that are not calls differed in length, and the method did not say how thorough that list should be |
+| 14 Dec 2026 | The third rule on verdicts | Seven alerts in Jenkins, a held-back project, use RSA or DH keys whose size Shorline does not report. The first labeler marked them `uncertain`, and the second settled them as `correct` under the policy's wording. The rule was written after that and records that reading; it changed no label |
+| 14 Dec 2026 | The rules for a project scanned again, "the build measured" in step 5 of recall, and agreement for each build | The first results led to fixes, so nine projects were scanned again with the next build |
 
 ## Running it
 
