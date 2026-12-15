@@ -180,6 +180,7 @@ The first new projects were scanned on 12 Dec 2026. What changed in this method 
 | 15 Dec 2026 | What a `reserve` is for | It was to be scanned only if the held-back projects fell short. Later fixes changed how every algorithm name is read, so Tomcat was scanned to check them on code they were not made for. Its alerts had been counted, and one of its calls that can pass several names had been read, before the rules on several names were written |
 | 15 Dec 2026 | The headline stays with the held-back projects, scanned again | The fixes since their first scan were made for gaps found in other projects. They are no longer unseen, though, so the row says that this is their second scan |
 | 15 Dec 2026 | In Tomcat and CAS, 12 of the 38 files were read for recall after Shorline's output for their drawn calls had been seen, and five long files were read by crypto keywords and not line by line | The calls drawn for precision were labeled before the files were read. This departs from step 3 of recall. A text search of all 38 files for the forms of call that count found none missing from the list |
+| 15 Dec 2026 | The second labeler for 0.1.0-rc.5 knew the results of the earlier rounds, but saw none of the first labels for that build | The notes the second labeler started from held those results: full agreement, and no alert labeled `wrong` outside test code in the new projects. That could have nudged the labels toward `correct`, so the agreement for that build is weaker evidence than a fully blind one |
 
 ## Running it
 
