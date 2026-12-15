@@ -3,17 +3,26 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
-use std::ops::Range;
-use std::path::Path;
+use std::ffi::OsStr;
+use std::io;
+use std::ops::{ControlFlow, Range};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use shorline_core::{
-    Algorithm, Confidence, Finding, FindingKind, LineNumber, Location, Parameters, RuleId,
+    Algorithm, Confidence, Finding, FindingKind, LineNumber, Location, Parameters, Protocol, RuleId,
 };
-use tree_sitter::{Language, Node, Parser};
+use tree_sitter::{Language, Node, ParseOptions, ParseState, Parser, Tree};
 
-use crate::names::{NameTable, Named, hash_digest};
-use crate::rules::{self, AlgorithmSource, ClassName, FACTORY_METHOD, Rule, RuleError, Target};
-use crate::scope::{Frame, MAX_PATH_TYPES, Names, Resolved, VariableKind, qualified_name};
+use crate::modules::ModuleTable;
+use crate::names::{NameTable, Named, hash_digest, protocol};
+use crate::rules::{
+    self, AlgorithmSource, ClassName, FACTORY_METHOD, Position, Rule, RuleError, Target,
+};
+use crate::scope::{
+    Frame, Method, Names, Resolved, VariableIndex, VariableKind, is_type_declaration, leftmost,
+    path_parts, qualified_name,
+};
 
 /// The longest matched source text a finding carries, in characters.
 const MAX_SNIPPET_CHARS: usize = 200;
@@ -24,6 +33,13 @@ const MAX_SNIPPET_CHARS: usize = 200;
 /// one whole would cost the square of a file's size.
 const MAX_SNIPPET_SOURCE_BYTES: usize = 4096;
 
+/// The most nodes of the syntax tree a snippet is made from.
+///
+/// The first word of `a + b + …` lies under every `+`, so a long sum takes
+/// many nodes before it gives any text, and each call around it reads it
+/// again. A snippet's characters never need this many in ordinary code.
+const MAX_SNIPPET_NODES: usize = 4096;
+
 /// The longest string literal taken as an algorithm name, in characters.
 ///
 /// A name becomes a component's name in reports. Real names stay well
@@ -32,6 +48,37 @@ const MAX_NAME_CHARS: usize = 128;
 
 /// The rule a name constant is reported under.
 const NAME_CONSTANT_RULE: &str = "java/name-constant";
+
+/// The most names one argument may hold before its algorithm is not
+/// known. Code that picks among a few names writes each; past this, the
+/// call is more likely to take any name it is given.
+const MAX_VALUES: usize = 8;
+
+/// The most names followed from an argument to a value: a local holding a
+/// local holding a constant is three. It also ends a chain of locals that
+/// lead back to each other.
+const MAX_VALUE_HOPS: usize = 8;
+
+/// The most expressions looked at to read one argument: branches of `?:`,
+/// values of names, returns of a method. It bounds the work for one
+/// argument, however the code nests.
+const MAX_VALUE_NODES: usize = 64;
+
+/// The most bytes a key built from bytes is taken to have. A key is far
+/// shorter; a longer array is a buffer or other data, and gives the key
+/// no size. It also bounds the elements counted in an array written out.
+const MAX_KEY_BYTES: usize = 1024;
+
+/// How long the parser may take over one file.
+///
+/// Real files of 2 MB take well under a second. But the time can grow with
+/// the square of a file's length, as with many `switch` statements that end
+/// in `case NAME -> { … }`, and one such file must not hold up a scan.
+///
+/// The limit is on elapsed time, since the number of steps the parser
+/// takes does not tell such a file from another. So a file close to the
+/// limit can pass on one machine and not on a slower one.
+const MAX_PARSE_TIME: Duration = Duration::from_secs(10);
 
 /// Why a Java file could not be scanned.
 #[derive(Debug, thiserror::Error)]
@@ -43,6 +90,9 @@ pub enum ScanError {
     /// The parser gave up before it produced a syntax tree.
     #[error("the Java parser produced no syntax tree")]
     NoTree,
+    /// The file takes too long to parse. Others can still be scanned.
+    #[error("parsing it as Java takes more than {} seconds", MAX_PARSE_TIME.as_secs())]
+    TooSlow,
 }
 
 /// What a scan of one Java file found.
@@ -58,6 +108,57 @@ pub struct Scan {
     pub syntax_errors: bool,
 }
 
+/// A Java file that declares a class with the name of one some rule
+/// matches, and is named after it, such as `Mac.java` with a class `Mac`.
+///
+/// [`Analyzer::class_file`] makes one, and [`ClassFiles`] holds those of a tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClassFile {
+    directory: PathBuf,
+    /// The package the file says it is in.
+    package: Option<String>,
+    /// The class's own name, such as `Mac`.
+    class: String,
+}
+
+/// Each [`ClassFile`] of a tree.
+///
+/// A scan opens only the file it is given. This tells it which classes are
+/// declared beside that file: where `Mac.java` declares a `Mac` in the
+/// file's own package, `Mac` is that class and not the JDK's, unless the
+/// file imports the JDK's by name. The default holds no files.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClassFiles {
+    by_directory: HashMap<PathBuf, Vec<ClassFile>>,
+}
+
+impl ClassFiles {
+    /// The classes declared in the directory of `path` and in `package`,
+    /// the package of the file at `path`.
+    fn beside(&self, path: &Path, package: Option<&str>) -> HashSet<&str> {
+        path.parent()
+            .and_then(|directory| self.by_directory.get(directory))
+            .into_iter()
+            .flatten()
+            .filter(|file| file.package.as_deref() == package)
+            .map(|file| file.class.as_str())
+            .collect()
+    }
+}
+
+impl FromIterator<ClassFile> for ClassFiles {
+    fn from_iter<I: IntoIterator<Item = ClassFile>>(files: I) -> Self {
+        let mut by_directory: HashMap<PathBuf, Vec<ClassFile>> = HashMap::new();
+        for file in files {
+            by_directory
+                .entry(file.directory.clone())
+                .or_default()
+                .push(file);
+        }
+        Self { by_directory }
+    }
+}
+
 /// Finds the code in Java source that selects a cryptographic algorithm.
 ///
 /// An analyzer holds the rules and scans any number of files. It keeps no
@@ -68,7 +169,7 @@ pub struct Scan {
 /// ```
 /// use std::path::Path;
 ///
-/// use shorline_java::Analyzer;
+/// use shorline_java::{Analyzer, ClassFiles};
 ///
 /// let analyzer = Analyzer::new()?;
 /// let source = br#"
@@ -80,7 +181,7 @@ pub struct Scan {
 ///         }
 ///     }
 /// "#;
-/// let scan = analyzer.scan(Path::new("Signer.java"), source)?;
+/// let scan = analyzer.scan(Path::new("Signer.java"), source, &ClassFiles::default())?;
 ///
 /// let names: Vec<String> = scan.findings.iter().map(|f| f.variant_name()).collect();
 /// assert_eq!(names, ["SHA256withRSA"]);
@@ -93,13 +194,14 @@ pub struct Analyzer {
     /// What the names each rule gives mean, in the order of `rules`.
     rule_names: Vec<RuleNames>,
     names: NameTable,
+    modules: ModuleTable,
     name_constant: RuleId,
 }
 
 /// What the names a rule gives mean, read from the name table once.
 #[derive(Debug)]
 struct RuleNames {
-    /// The algorithm the rule fixes.
+    /// The algorithm the rule fixes, in the name table or not.
     fixed: Option<Named>,
     /// The engine its class builds for itself when given none.
     default_engine: Option<Named>,
@@ -142,7 +244,33 @@ struct Outline<'tree> {
     /// The types the file declares under the name of some rule's class.
     declared: Vec<Declared>,
     names: Names<'tree>,
+    /// What variables are declared with, what is assigned to them, and
+    /// what methods return: where an argument's values can come from.
+    sources: Vec<Node<'tree>>,
 }
+
+/// Whether reading a value follows a call to a method of the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Calls {
+    Follow,
+    /// Inside such a method: what another method returns is not followed.
+    Stop,
+}
+
+/// The names an argument can hold, and the constants they were read from.
+#[derive(Debug, Default)]
+struct Values {
+    texts: Vec<String>,
+    constants: Vec<VariableIndex>,
+    /// Whether it can also hold a name given where this file does not
+    /// show, so that each of `texts` is a default.
+    is_open: bool,
+}
+
+/// A match, by its place among the file's matches, which is also the
+/// place of its finding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct MatchIndex(usize);
 
 /// What an initializer call sets on the object it is made on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -153,7 +281,7 @@ enum Setting {
         curve: Option<String>,
         /// The matched constructor that carried it, which folds into the
         /// generator's finding.
-        from: Option<usize>,
+        from: Option<MatchIndex>,
     },
     /// Something that cannot be read here.
     Unknown,
@@ -164,9 +292,9 @@ impl Analyzer {
     ///
     /// # Errors
     ///
-    /// Returns [`RuleError`] when the rule or name tables are malformed or
-    /// the parser rejects the Java grammar. Both ship inside the crate,
-    /// so an error here is a defect in Shorline.
+    /// Returns [`RuleError`] when the rule, name or module table is
+    /// malformed or the parser rejects the Java grammar. All of them ship
+    /// inside the crate, so an error here is a defect in Shorline.
     pub fn new() -> Result<Self, RuleError> {
         Self::with_tables(crate::RULES, crate::NAMES)
     }
@@ -174,6 +302,7 @@ impl Analyzer {
     fn with_tables(rules: &str, names: &str) -> Result<Self, RuleError> {
         let rules = rules::parse(rules)?;
         let names = NameTable::parse(names)?;
+        let modules = ModuleTable::parse(crate::MODULES)?;
         let mut rule_names = Vec::with_capacity(rules.len());
         for rule in &rules {
             let meaning = |name: &str| {
@@ -189,6 +318,24 @@ impl Analyzer {
             let fault = |reason: String| RuleError::Rule {
                 rule: rule.id.to_string(),
                 reason,
+            };
+            // A name the table explains, as a plain name or a signature,
+            // gets a verdict where a call gives it, and a rule that calls
+            // it unrated would hide that verdict. An unrated name has no
+            // slash, so a transformation explains nothing more.
+            let unrated = |name: &str| {
+                let read = names.resolve(rules::NameSyntax::Plain, name);
+                let signature = names.resolve(rules::NameSyntax::Signature, name);
+                if [&read, &signature]
+                    .iter()
+                    .all(|named| matches!(named.algorithm, Algorithm::Other(_)))
+                {
+                    Ok(read)
+                } else {
+                    Err(fault(format!(
+                        "the name table reads `{name}`, so it is not `unrated`"
+                    )))
+                }
             };
             let engine_families: Vec<(Algorithm, Algorithm)> = rule
                 .engine_families
@@ -219,14 +366,23 @@ impl Analyzer {
             }
             rule_names.push(RuleNames {
                 fixed: match &rule.algorithm {
-                    AlgorithmSource::Fixed(name) => Some(meaning(name)?),
-                    AlgorithmSource::Argument { .. } | AlgorithmSource::Engine => None,
+                    // A fixed name fails only when the table lacks it.
+                    AlgorithmSource::Fixed(name) => Some(meaning(name).map_err(|_| {
+                        fault(format!(
+                            "algorithm `{name}` is not in the name table; a name with no \
+                             family goes in `unrated`"
+                        ))
+                    })?),
+                    AlgorithmSource::Unrated(name) => Some(unrated(name)?),
+                    AlgorithmSource::Argument { .. }
+                    | AlgorithmSource::Engine
+                    | AlgorithmSource::Protocol(_) => None,
                 },
                 default_engine,
                 engine_families,
             });
         }
-        let language = Language::new(tree_sitter_java::LANGUAGE);
+        let language = Language::new(tree_sitter_java_orchard::LANGUAGE);
         Parser::new()
             .set_language(&language)
             .map_err(|error| RuleError::Parser(Box::new(error)))?;
@@ -235,6 +391,7 @@ impl Analyzer {
             rules,
             rule_names,
             names,
+            modules,
             name_constant: RuleId::new(NAME_CONSTANT_RULE),
         })
     }
@@ -248,6 +405,44 @@ impl Analyzer {
             .chain(std::iter::once(&self.name_constant))
     }
 
+    /// The Java file at `path` as a [`ClassFile`], when it is one.
+    ///
+    /// `read` gives the file's content. It is called only for a file named
+    /// like a class some rule matches, which few are. One that cannot be
+    /// read or parsed, or that declares no class of its name, gives `None`:
+    /// its name alone must not hide the JDK's class.
+    ///
+    /// The file is parsed here and again when it is scanned, each time for
+    /// at most 10 seconds. One that takes longer gives `None` with no
+    /// warning: the scan of that file warns, unless the file is left out.
+    ///
+    /// Ask for every Java file of the tree, also those that are not
+    /// scanned, with the path written as [`Analyzer::scan`] is given it.
+    pub fn class_file(
+        &self,
+        path: &Path,
+        read: impl FnOnce() -> io::Result<Vec<u8>>,
+    ) -> Option<ClassFile> {
+        let name = path.file_stem().and_then(OsStr::to_str)?;
+        let directory = path.parent()?;
+        if !self.classes().any(|class| class.simple == name) {
+            return None;
+        }
+        let source = read().ok()?;
+        let tree = self.tree(&source).ok()?;
+        let root = tree.root_node();
+        let mut walker = root.walk();
+        root.children(&mut walker)
+            .filter(|child| is_type_declaration(child.kind()))
+            .filter_map(|declaration| declaration.child_by_field_name("name"))
+            .any(|declared| is_text(declared, name, &source))
+            .then(|| ClassFile {
+                directory: directory.to_path_buf(),
+                package: Imports::read(root, &source, &self.modules).package,
+                class: name.to_owned(),
+            })
+    }
+
     /// Scans one Java file.
     ///
     /// `path` is recorded in each finding's location and is not opened;
@@ -256,18 +451,22 @@ impl Analyzer {
     ///
     /// A call or constructor matches a rule when its class is the rule's
     /// class: written in full, or by its own name with an import that
-    /// brings that class in.
+    /// brings that class in. A compact source file, whose methods sit in
+    /// no class, imports `java.base` without saying so. An import of a
+    /// whole package or module brings in no class of a name that
+    /// `class_files` has in the file's own package and directory.
     ///
     /// # Errors
     ///
-    /// Returns [`ScanError`] when the parser cannot be set up or produces
-    /// no syntax tree.
-    pub fn scan(&self, path: &Path, source: &[u8]) -> Result<Scan, ScanError> {
-        let mut parser = Parser::new();
-        parser
-            .set_language(&self.language)
-            .map_err(|error| ScanError::Parser(Box::new(error)))?;
-        let tree = parser.parse(source, None).ok_or(ScanError::NoTree)?;
+    /// Returns [`ScanError`] when the parser cannot be set up, produces no
+    /// syntax tree, or takes more than 10 seconds.
+    pub fn scan(
+        &self,
+        path: &Path,
+        source: &[u8],
+        class_files: &ClassFiles,
+    ) -> Result<Scan, ScanError> {
+        let tree = self.tree(source)?;
         let root = tree.root_node();
 
         let Outline {
@@ -275,15 +474,17 @@ impl Analyzer {
             initializations,
             declared,
             names,
+            sources,
         } = self.outline(root, source);
-        let imports = Imports::read(root, source);
+        let imports = Imports::read(root, source, &self.modules);
+        let beside = class_files.beside(path, imports.package.as_deref());
         let meanings: Vec<Vec<Meaning>> = self
             .rules
             .iter()
             .map(|rule| {
                 rule.classes
                     .iter()
-                    .map(|class| Meaning::read(class, &imports, &declared))
+                    .map(|class| Meaning::read(class, &imports, &declared, &beside))
                     .collect()
             })
             .collect();
@@ -292,28 +493,7 @@ impl Analyzer {
             .filter_map(|candidate| self.matching(*candidate, &meanings, source))
             .collect();
 
-        let mut uses = Vec::new();
-        for found in &matches {
-            let rule = self.rules.get(found.rule);
-            let indexes = rule.into_iter().flat_map(|rule| {
-                let algorithm = match rule.algorithm {
-                    AlgorithmSource::Argument { index, .. } => Some(index),
-                    AlgorithmSource::Fixed(_) | AlgorithmSource::Engine => None,
-                };
-                algorithm
-                    .into_iter()
-                    .chain(rule.curve_argument)
-                    .chain(rule.key_size_argument)
-                    .chain(rule.digest_argument)
-            });
-            for index in indexes {
-                uses.extend(argument(found.candidate.arguments, index).and_then(name_used));
-            }
-        }
-        for initialization in &initializations {
-            uses.push(initialization.object);
-            uses.extend(argument(initialization.arguments, 0).and_then(name_used));
-        }
+        let uses = self.uses(&matches, &initializations, sources);
         let resolved = names.resolve(&uses, source);
 
         let file = File {
@@ -323,18 +503,55 @@ impl Analyzer {
             resolved: &resolved,
         };
         let mut used_constants = HashSet::new();
+        // A call whose argument holds several names gives one finding for
+        // each: the first stands for the call, and the others follow it.
+        let mut others: Vec<Vec<Finding>> = Vec::with_capacity(matches.len());
         let mut findings: Vec<Option<(usize, Finding)>> = matches
             .iter()
-            .map(|found| file.finding(found, &mut used_constants))
+            .map(|found| {
+                let (first, rest) = match file.finding(found, &mut used_constants) {
+                    Some((start, first, rest)) => (Some((start, first)), rest),
+                    None => (None, Vec::new()),
+                };
+                others.push(rest);
+                first
+            })
             .collect();
-        let by_match: HashMap<usize, usize> = matches
+        let by_match: HashMap<usize, MatchIndex> = matches
             .iter()
             .enumerate()
-            .map(|(index, found)| (found.candidate.node.id(), index))
+            .map(|(index, found)| (found.candidate.node.id(), MatchIndex(index)))
+            .collect();
+        // A generator whose name is a default may run another algorithm.
+        let several: HashSet<MatchIndex> = others
+            .iter()
+            .zip(&findings)
+            .enumerate()
+            .filter(|(_, (rest, first))| {
+                !rest.is_empty()
+                    || first
+                        .as_ref()
+                        .is_some_and(|(_, first)| first.confidence == Confidence::Default)
+            })
+            .map(|(index, _)| MatchIndex(index))
             .collect();
         file.assemble(&matches, &by_match, &mut findings, &mut used_constants);
-        file.initialize(&matches, &by_match, &initializations, &mut findings);
-        let mut findings: Vec<(usize, Finding)> = findings.into_iter().flatten().collect();
+        file.initialize(
+            &matches,
+            &by_match,
+            &initializations,
+            &several,
+            &mut findings,
+        );
+        let mut findings: Vec<(usize, Finding)> = findings
+            .into_iter()
+            .zip(others)
+            .filter_map(|(first, rest)| first.map(|first| (first, rest)))
+            .flat_map(|((start, first), rest)| {
+                std::iter::once((start, first))
+                    .chain(rest.into_iter().map(move |other| (start, other)))
+            })
+            .collect();
         findings.extend(file.name_constants(&used_constants));
         // Calls come in the order of the file already; constants join them
         // where they are declared. The sort is stable, so nested calls
@@ -345,6 +562,66 @@ impl Analyzer {
             findings: findings.into_iter().map(|(_, finding)| finding).collect(),
             syntax_errors: root.has_error(),
         })
+    }
+
+    /// The syntax tree of a Java file.
+    fn tree(&self, source: &[u8]) -> Result<Tree, ScanError> {
+        let mut parser = Parser::new();
+        parser
+            .set_language(&self.language)
+            .map_err(|error| ScanError::Parser(Box::new(error)))?;
+        parse(&mut parser, source, MAX_PARSE_TIME)
+    }
+
+    /// The names to look up in a file: those the rules' arguments and the
+    /// initializer calls use, and those in `sources`, where the values of
+    /// those names can come from.
+    fn uses<'tree>(
+        &self,
+        matches: &[Match<'tree>],
+        initializations: &[Initialization<'tree>],
+        sources: Vec<Node<'tree>>,
+    ) -> Vec<Node<'tree>> {
+        let mut uses = Vec::new();
+        for found in matches {
+            let Some(rule) = self.rules.get(found.rule) else {
+                continue;
+            };
+            let arguments = found.candidate.arguments;
+            let named = match rule.algorithm {
+                AlgorithmSource::Argument { index, .. } => placed(arguments, index),
+                AlgorithmSource::Protocol(index) => argument(arguments, index),
+                AlgorithmSource::Fixed(_)
+                | AlgorithmSource::Unrated(_)
+                | AlgorithmSource::Engine => None,
+            };
+            let read = [
+                rule.curve_argument,
+                rule.key_size_argument,
+                rule.digest_argument,
+                rule.key_bytes_argument,
+                rule.key_length_argument,
+            ]
+            .into_iter()
+            .flatten()
+            .filter_map(|index| argument(arguments, index));
+            uses.extend(named.into_iter().chain(read).flat_map(value_names));
+            // The bytes of a key can be an array made in place, whose
+            // length a name gives.
+            uses.extend(
+                rule.key_bytes_argument
+                    .and_then(|index| argument(arguments, index))
+                    .and_then(length_name),
+            );
+        }
+        for initialization in initializations {
+            uses.push(initialization.object);
+            uses.extend(argument(initialization.arguments, 0).and_then(name_used));
+        }
+        // A name can hold an array whose length another name gives.
+        uses.extend(sources.iter().copied().filter_map(length_name));
+        uses.extend(sources.into_iter().flat_map(value_names));
+        uses
     }
 
     /// Visits every node once, top down, and keeps what the rules need.
@@ -359,6 +636,7 @@ impl Analyzer {
             initializations: Vec::new(),
             declared: Vec::new(),
             names: Names::default(),
+            sources: Vec::new(),
         };
         // The nodes from the root down to the parent of the one being
         // visited. Asking a node for its parent would search from the
@@ -382,6 +660,17 @@ impl Analyzer {
                     if let Some(candidate) = self.rule_creation(node, source) {
                         outline.candidates.push(candidate);
                     }
+                }
+                "variable_declarator" => outline.sources.extend(node.child_by_field_name("value")),
+                "assignment_expression" => {
+                    outline.sources.extend(node.child_by_field_name("right"));
+                }
+                "return_statement" => {
+                    let mut walker = node.walk();
+                    outline.sources.extend(
+                        node.named_children(&mut walker)
+                            .find(|child| !child.is_extra()),
+                    );
                 }
                 _ => {}
             }
@@ -525,76 +814,135 @@ struct File<'scan, 'tree> {
 }
 
 impl<'tree> File<'_, 'tree> {
-    /// The finding for `found`, and where it starts. A constant its name
-    /// was read from goes into `used_constants`.
+    /// The finding for `found`, where it starts, and a finding for each
+    /// other name its argument can hold. A constant a call's name was read
+    /// from goes into `used_constants`.
     fn finding(
         &self,
         found: &Match<'tree>,
-        used_constants: &mut HashSet<usize>,
-    ) -> Option<(usize, Finding)> {
+        used_constants: &mut HashSet<VariableIndex>,
+    ) -> Option<(usize, Finding, Vec<Finding>)> {
         let analyzer = self.analyzer;
         let node = found.candidate.node;
         let rule = analyzer.rules.get(found.rule)?;
         let class = rule.classes.get(found.class)?;
 
-        let (mut named, confidence) = match &rule.algorithm {
+        let mut protocols: Vec<Protocol> = Vec::new();
+        let (named, confidence): (Vec<Named>, Confidence) = match &rule.algorithm {
             AlgorithmSource::Argument { index, names } => {
-                match self.text_argument(found.candidate.arguments, *index, used_constants) {
-                    // A name the code fixes is what runs; anything else,
-                    // a variable or an expression, is a call whose
-                    // algorithm is not known.
-                    Some(written) => (
-                        Some(analyzer.names.resolve(*names, &written)),
-                        Confidence::High,
-                    ),
-                    None => (None, Confidence::Medium),
+                let given = placed(found.candidate.arguments, *index);
+                let (texts, confidence) = self.names_given(rule, given, used_constants);
+                // Two spellings of one name, such as `SHA-1` and `SHA1`,
+                // are one algorithm and one finding.
+                let mut named: Vec<Named> = Vec::with_capacity(texts.len());
+                for written in &texts {
+                    let one = analyzer.names.resolve(*names, written);
+                    if !named.contains(&one) {
+                        named.push(one);
+                    }
                 }
+                (named, confidence)
+            }
+            AlgorithmSource::Protocol(index) => {
+                let given = argument(found.candidate.arguments, *index);
+                let (texts, confidence) = self.names_given(rule, given, used_constants);
+                for written in &texts {
+                    let one = protocol(written);
+                    if !protocols.contains(&one) {
+                        protocols.push(one);
+                    }
+                }
+                (Vec::new(), confidence)
             }
             // The class itself names the algorithm.
-            AlgorithmSource::Fixed(_) => (
+            AlgorithmSource::Fixed(_) | AlgorithmSource::Unrated(_) => (
                 analyzer
                     .rule_names
                     .get(found.rule)
-                    .and_then(|named| named.fixed.clone()),
+                    .and_then(|named| named.fixed.clone())
+                    .into_iter()
+                    .collect(),
                 Confidence::High,
             ),
             // The engine it is given names it; see `assemble`.
-            AlgorithmSource::Engine => (None, Confidence::High),
+            AlgorithmSource::Engine => (Vec::new(), Confidence::High),
         };
-        if let Some(named) = &mut named {
+
+        let symbol = match (&rule.target, found.candidate.method) {
+            (Target::New, Some(_)) => format!("{}.{FACTORY_METHOD}", class.simple),
+            _ => rule.symbol(class),
+        };
+        let mut finding = Finding::new(rule.id.clone(), rule.kind, self.location(node), confidence)
+            .with_functions(rule.functions.iter().copied())
+            .with_symbol(symbol)
+            .with_snippet(match rule.key_bytes_argument {
+                Some(index) => key_snippet(node, found.candidate.arguments, index, self.source),
+                None => call_snippet(node, found.candidate.arguments, self.source),
+            });
+        // The size of a key is that of its bytes, whatever its name.
+        if let Some(bits) = self.key_bits(rule, found.candidate.arguments) {
+            finding = finding.with_material_bits(bits);
+        }
+        if named.is_empty() {
+            if let Some(primitive) = rule.primitive {
+                finding = finding.with_primitive(primitive);
+            }
+            let mut each = protocols
+                .into_iter()
+                .map(|protocol| finding.clone().with_protocol(protocol))
+                .collect::<Vec<_>>()
+                .into_iter();
+            let first = each.next().unwrap_or(finding);
+            return Some((node.start_byte(), first, each.collect()));
+        }
+        let mut findings = named.into_iter().map(|mut named| {
             self.configure(
                 rule,
                 found.candidate.arguments,
                 &mut named.parameters,
                 used_constants,
             );
-        }
+            let mut one = finding.clone();
+            // What the API does comes first: `Signature.getInstance` signs
+            // with RSA, though RSA on its own would encrypt.
+            if let Some(primitive) = rule.primitive.or(named.primitive) {
+                one = one.with_primitive(primitive);
+            }
+            one.with_algorithm(named.algorithm)
+                .with_parameters(named.parameters)
+        });
+        let first = findings.next()?;
+        Some((node.start_byte(), first, findings.collect()))
+    }
 
-        let symbol = match (&rule.target, found.candidate.method) {
-            (Target::New, Some(_)) => format!("{}.{FACTORY_METHOD}", class.simple),
-            _ => rule.symbol(class),
+    /// The names the argument `given` of code matching `rule` can hold, and
+    /// how sure they are. A constant a call's name was read from goes into
+    /// `used_constants`.
+    ///
+    /// Each name the code can pass is one that can run. There is none when
+    /// the argument is anything else, a parameter or an expression: what
+    /// the call runs is then not known.
+    fn names_given(
+        &self,
+        rule: &Rule,
+        given: Option<Node<'tree>>,
+        used_constants: &mut HashSet<VariableIndex>,
+    ) -> (Vec<String>, Confidence) {
+        let Some(values) = given.and_then(|given| self.values(given)) else {
+            return (Vec::new(), Confidence::Medium);
         };
-        let mut finding = Finding::new(
-            rule.id.clone(),
-            FindingKind::SourceCall,
-            self.location(node),
-            confidence,
-        )
-        .with_functions(rule.functions.iter().copied())
-        .with_symbol(symbol)
-        .with_snippet(snippet(node, self.source));
-        // What the API does comes first: `Signature.getInstance` signs
-        // with RSA, though RSA on its own would encrypt.
-        let name_primitive = named.as_ref().and_then(|named| named.primitive);
-        if let Some(primitive) = rule.primitive.or(name_primitive) {
-            finding = finding.with_primitive(primitive);
+        // A key is not the use of the algorithm, so a constant only a key
+        // reads is still listed.
+        if rule.kind != FindingKind::KeyMaterial {
+            used_constants.extend(values.constants);
         }
-        if let Some(named) = named {
-            finding = finding
-                .with_algorithm(named.algorithm)
-                .with_parameters(named.parameters);
-        }
-        Some((node.start_byte(), finding))
+        // A name other code can replace is the default.
+        let confidence = if values.is_open {
+            Confidence::Default
+        } else {
+            Confidence::High
+        };
+        (values.texts, confidence)
     }
 
     /// Adds to `parameters` what the rule and the code's arguments fix: a
@@ -604,7 +952,7 @@ impl<'tree> File<'_, 'tree> {
         rule: &Rule,
         arguments: Node<'_>,
         parameters: &mut Parameters,
-        used_constants: &mut HashSet<usize>,
+        used_constants: &mut HashSet<VariableIndex>,
     ) {
         if let Some(index) = rule.curve_argument
             && parameters.curve.is_none()
@@ -650,14 +998,14 @@ impl<'tree> File<'_, 'tree> {
     fn assemble(
         &self,
         matches: &[Match<'tree>],
-        by_match: &HashMap<usize, usize>,
+        by_match: &HashMap<usize, MatchIndex>,
         findings: &mut [Option<(usize, Finding)>],
-        used_constants: &mut HashSet<usize>,
+        used_constants: &mut HashSet<VariableIndex>,
     ) {
         // Code nested in an argument comes after the code around it in
         // file order. Going backward, each finding is complete before the
         // one it folds into takes from it.
-        for (index, found) in matches.iter().enumerate().rev() {
+        for (index, found) in indexed(matches).rev() {
             let Some(rule) = self.analyzer.rules.get(found.rule) else {
                 continue;
             };
@@ -669,22 +1017,22 @@ impl<'tree> File<'_, 'tree> {
                 let given = argument(arguments, position).map(unwrapped)?;
                 let inner = by_match.get(&given.id()).copied()?;
                 findings
-                    .get(inner)
+                    .get(inner.0)
                     .is_some_and(Option::is_some)
                     .then_some(inner)
             };
-            let engines: Vec<usize> = rule
+            let engines: Vec<MatchIndex> = rule
                 .engine_arguments
                 .iter()
                 .filter_map(|&position| held(position))
                 .collect();
-            let parts: Vec<usize> = rule
+            let parts: Vec<MatchIndex> = rule
                 .part_arguments
                 .iter()
                 .filter_map(|&position| held(position))
                 .collect();
             let digest = rule.digest_argument.and_then(held).and_then(|inner| {
-                let (_, hash) = findings.get(inner)?.as_ref()?;
+                let (_, hash) = findings.get(inner.0)?.as_ref()?;
                 Some((
                     inner,
                     hash_digest(hash.algorithm.as_ref()?, &hash.parameters)?,
@@ -711,7 +1059,7 @@ impl<'tree> File<'_, 'tree> {
                     // it would lose its verdict.
                     let unnamed =
                         !engines.is_empty() || self.builds_unmatched_engine(found, rule, by_match);
-                    if let Some(slot) = findings.get_mut(index) {
+                    if let Some(slot) = findings.get_mut(index.0) {
                         match slot {
                             Some((_, finding)) if unnamed => {
                                 finding.confidence = Confidence::Medium;
@@ -720,7 +1068,7 @@ impl<'tree> File<'_, 'tree> {
                         }
                     }
                     for inner in engines {
-                        if let Some(slot) = findings.get_mut(inner) {
+                        if let Some(slot) = findings.get_mut(inner.0) {
                             *slot = None;
                         }
                     }
@@ -741,31 +1089,31 @@ impl<'tree> File<'_, 'tree> {
                     // The rule has no scheme over this engine's family, so
                     // it cannot say what runs. The engine stays reported
                     // as it is alone, which keeps its verdict.
-                    if let Some(slot) = findings.get_mut(index) {
+                    if let Some(slot) = findings.get_mut(index.0) {
                         *slot = None;
                     }
                     continue;
                 };
                 self.configure(rule, arguments, &mut parameters, used_constants);
-                if let Some(Some((_, finding))) = findings.get_mut(index) {
+                if let Some(Some((_, finding))) = findings.get_mut(index.0) {
                     finding.algorithm = Some(algorithm);
                     finding.parameters = parameters;
                     finding.confidence = confidence;
                 }
             }
-            if unread_digest && let Some(Some((_, finding))) = findings.get_mut(index) {
+            if unread_digest && let Some(Some((_, finding))) = findings.get_mut(index.0) {
                 finding.parameters.digest = None;
             }
             let mut folded = engines;
             folded.extend(parts);
             if let Some((inner, hash)) = digest {
-                if let Some(Some((_, finding))) = findings.get_mut(index) {
+                if let Some(Some((_, finding))) = findings.get_mut(index.0) {
                     finding.parameters.digest = Some(hash);
                 }
                 folded.push(inner);
             }
             for inner in folded {
-                if let Some(slot) = findings.get_mut(inner) {
+                if let Some(slot) = findings.get_mut(inner.0) {
                     *slot = None;
                 }
             }
@@ -779,12 +1127,12 @@ impl<'tree> File<'_, 'tree> {
         &self,
         found: &Match<'tree>,
         rule: &Rule,
-        engines: &[usize],
+        engines: &[MatchIndex],
         findings: &[Option<(usize, Finding)>],
     ) -> Option<(Algorithm, Parameters, Confidence)> {
         let engine = engines
             .first()
-            .and_then(|&engine| findings.get(engine)?.as_ref());
+            .and_then(|&engine| findings.get(engine.0)?.as_ref());
         if let Some((_, engine)) = engine {
             return Some((
                 engine.algorithm.clone()?,
@@ -810,7 +1158,7 @@ impl<'tree> File<'_, 'tree> {
         &self,
         found: &Match<'tree>,
         rule: &Rule,
-        by_match: &HashMap<usize, usize>,
+        by_match: &HashMap<usize, MatchIndex>,
     ) -> bool {
         rule.engine_arguments.iter().any(|&position| {
             argument(found.candidate.arguments, position)
@@ -827,15 +1175,18 @@ impl<'tree> File<'_, 'tree> {
     /// A generator is followed through a local given that one value, in
     /// the same file. Its initializer calls must all set the same thing:
     /// where two disagree, or one passes something that cannot be read,
-    /// nothing is added.
+    /// nothing is added. A generator in `several`, whose name can be one
+    /// of several or is a default, takes nothing: a size that fits one of
+    /// its algorithms may not fit another.
     fn initialize(
         &self,
         matches: &[Match<'tree>],
-        by_match: &HashMap<usize, usize>,
+        by_match: &HashMap<usize, MatchIndex>,
         initializations: &[Initialization<'tree>],
+        several: &HashSet<MatchIndex>,
         findings: &mut [Option<(usize, Finding)>],
     ) {
-        let mut on: HashMap<usize, Vec<&Initialization<'tree>>> = HashMap::new();
+        let mut on: HashMap<VariableIndex, Vec<&Initialization<'tree>>> = HashMap::new();
         for initialization in initializations {
             if let Some(variable) = self.resolved.variable(initialization.object) {
                 on.entry(variable).or_default().push(initialization);
@@ -843,7 +1194,10 @@ impl<'tree> File<'_, 'tree> {
         }
 
         let mut folded = Vec::new();
-        for (index, found) in matches.iter().enumerate() {
+        for (index, found) in indexed(matches) {
+            if several.contains(&index) {
+                continue;
+            }
             let Some(initializer) = self
                 .analyzer
                 .rules
@@ -860,7 +1214,7 @@ impl<'tree> File<'_, 'tree> {
                 continue;
             };
             let Some(generator) = findings
-                .get(index)
+                .get(index.0)
                 .and_then(|finding| finding.as_ref())
                 .and_then(|(_, finding)| finding.algorithm.clone())
             else {
@@ -892,7 +1246,7 @@ impl<'tree> File<'_, 'tree> {
                 continue;
             }
             let (key_size, curve) = (*key_size, curve.clone());
-            if let Some(Some((_, finding))) = findings.get_mut(index) {
+            if let Some(Some((_, finding))) = findings.get_mut(index.0) {
                 let parameters = &mut finding.parameters;
                 // What the name fixes stays. A curve it fixes says the
                 // size too: a size beside it would make a second asset
@@ -910,7 +1264,7 @@ impl<'tree> File<'_, 'tree> {
             }));
         }
         for index in folded {
-            if let Some(slot) = findings.get_mut(index) {
+            if let Some(slot) = findings.get_mut(index.0) {
                 *slot = None;
             }
         }
@@ -921,7 +1275,7 @@ impl<'tree> File<'_, 'tree> {
         &self,
         call: &Initialization<'tree>,
         generator: &Algorithm,
-        by_match: &HashMap<usize, usize>,
+        by_match: &HashMap<usize, MatchIndex>,
         findings: &[Option<(usize, Finding)>],
     ) -> Setting {
         let Some(given) = argument(call.arguments, 0) else {
@@ -942,18 +1296,16 @@ impl<'tree> File<'_, 'tree> {
                 .variable(given)
                 .filter(|&variable| {
                     self.resolved
-                        .names
-                        .variables
-                        .get(variable)
+                        .declared(variable)
                         .is_some_and(|declared| declared.kind == VariableKind::Local)
                 })
-                .and_then(|variable| self.resolved.value(variable, given.start_byte())),
+                .and_then(|variable| self.resolved.value(variable, given)),
             _ => None,
         };
         let Some(index) = made.and_then(|made| by_match.get(&made.id()).copied()) else {
             return Setting::Unknown;
         };
-        let Some(Some((_, inner))) = findings.get(index) else {
+        let Some(Some((_, inner))) = findings.get(index.0) else {
             return Setting::Unknown;
         };
         let fits = inner
@@ -974,25 +1326,25 @@ impl<'tree> File<'_, 'tree> {
     }
 
     /// Each constant whose value is an algorithm's name and that no
-    /// matched call read, as a finding.
+    /// matched call read, as a finding. One that only a key reads is such
+    /// a constant: the call that uses the algorithm may be elsewhere.
     ///
     /// A name that also means other things, such as `EC` for a key type,
     /// is left out, as is a constant of a type with no name.
-    fn name_constants(&self, used: &HashSet<usize>) -> Vec<(usize, Finding)> {
+    fn name_constants(&self, used: &HashSet<VariableIndex>) -> Vec<(usize, Finding)> {
         let analyzer = self.analyzer;
-        let variables = &self.resolved.names.variables;
         let mut findings = Vec::new();
-        for (index, variable) in variables.iter().enumerate() {
+        for (index, variable) in self.resolved.variables() {
             if variable.kind != VariableKind::Constant
                 || !variable.is_string
                 || used.contains(&index)
             {
                 continue;
             }
-            let Some(written) = variable
-                .initializer
-                .and_then(|value| literal_text(value, self.source))
-            else {
+            let Some(value) = variable.initializer else {
+                continue;
+            };
+            let Some(written) = literal_text(value, self.source) else {
                 continue;
             };
             let named = analyzer.names.resolve_any(&written);
@@ -1013,7 +1365,12 @@ impl<'tree> File<'_, 'tree> {
                 Confidence::Low,
             )
             .with_symbol(symbol)
-            .with_snippet(snippet(declaration, self.source))
+            .with_snippet(constant_snippet(
+                declaration,
+                variable.declared,
+                value,
+                self.source,
+            ))
             .with_algorithm(named.algorithm)
             .with_parameters(named.parameters);
             if let Some(primitive) = named.primitive {
@@ -1035,45 +1392,197 @@ impl<'tree> File<'_, 'tree> {
         }
     }
 
-    /// The text the argument at `index` fixes: a string literal, or a
-    /// same-file constant or once-assigned local that holds one.
+    /// The text the argument at `index` fixes, when [`Self::values`]
+    /// reads exactly one and it is not a default.
     fn text_argument(
         &self,
         arguments: Node<'_>,
         index: usize,
-        used_constants: &mut HashSet<usize>,
+        used_constants: &mut HashSet<VariableIndex>,
     ) -> Option<String> {
-        let given = argument(arguments, index)?;
-        if given.kind() == "string_literal" {
-            return literal_text(given, self.source);
+        let Values {
+            mut texts,
+            constants,
+            is_open,
+        } = self.values(argument(arguments, index)?)?;
+        if texts.len() != 1 || is_open {
+            return None;
         }
-        let variable = self.variable_named(given)?;
-        let value = self.resolved.value(variable, given.start_byte())?;
-        let text = literal_text(value, self.source)?;
-        let is_constant = self
-            .resolved
-            .names
-            .variables
-            .get(variable)
-            .is_some_and(|declared| declared.kind == VariableKind::Constant);
-        if is_constant {
-            used_constants.insert(variable);
-        }
-        Some(text)
+        used_constants.extend(constants);
+        texts.pop()
     }
 
-    /// The number `given` fixes: an integer literal, or a same-file
-    /// constant or once-assigned local that holds one.
+    /// Every name `given` can hold, when each is written in this file.
+    ///
+    /// A name is a string literal, or what a name of this file holds: a
+    /// constant, a local, a parameter or a field, with each value it can
+    /// have where it is read (see `Resolved::values`). Either branch of a
+    /// `?:` can be taken. A call to a method of this file gives what each
+    /// of its `return`s gives, when the call is sure to run that method;
+    /// what another method returns there is not followed. `null` gives no
+    /// name, and neither does a method that only throws.
+    ///
+    /// A value that cannot be read, such as what a method of another file
+    /// returns, does not hide the names that can: it makes them open, as
+    /// what a parameter comes in with does. Each open name is a default,
+    /// which the code can pass unless something not shown here gives
+    /// another.
+    ///
+    /// `None` when no name can be read, or there are more than
+    /// [`MAX_VALUES`].
+    fn values(&self, given: Node<'_>) -> Option<Values> {
+        let mut values = Values::default();
+        let mut pending = vec![(given, 0_usize, Calls::Follow)];
+        let mut read = HashSet::new();
+        let mut looked = 0_usize;
+        while let Some((node, hops, calls)) = pending.pop() {
+            looked = looked.saturating_add(1);
+            if looked > MAX_VALUE_NODES {
+                return None;
+            }
+            let node = unwrapped(node);
+            // Pushed last to first, so values come in the order of the file.
+            let next: Option<Vec<Node<'_>>> = match node.kind() {
+                "string_literal" => {
+                    let text = literal_text(node, self.source)?;
+                    if !values.texts.contains(&text) {
+                        values.texts.push(text);
+                    }
+                    if values.texts.len() > MAX_VALUES {
+                        return None;
+                    }
+                    continue;
+                }
+                "null_literal" => continue,
+                "ternary_expression" => {
+                    pending.extend(
+                        ["alternative", "consequence"]
+                            .into_iter()
+                            .filter_map(|field| node.child_by_field_name(field))
+                            .map(|branch| (branch, hops, calls)),
+                    );
+                    continue;
+                }
+                "identifier" | "field_access" => match self.variable_named(node) {
+                    // Declared elsewhere: a value not shown here.
+                    None => None,
+                    // Read here before, as a field that keeps its own value
+                    // reads itself again: nothing new.
+                    Some(_) if !read.insert((node.id(), calls == Calls::Follow)) => continue,
+                    Some(variable) => {
+                        if self
+                            .resolved
+                            .declared(variable)
+                            .is_some_and(|declared| declared.kind == VariableKind::Constant)
+                        {
+                            values.constants.push(variable);
+                        }
+                        // A name of this file whose values cannot be read
+                        // where it is, as when it is assigned again after
+                        // the read, may hold another name of this file.
+                        let reading = self.resolved.values(variable, node)?;
+                        values.is_open |= reading.is_open;
+                        Some(reading.values)
+                    }
+                },
+                "method_invocation" if calls == Calls::Follow => self
+                    .resolved
+                    .own_method(node, self.source)
+                    .map(Method::returns),
+                _ => None,
+            };
+            let Some(next) = next else {
+                values.is_open = true;
+                continue;
+            };
+            if hops >= MAX_VALUE_HOPS {
+                return None;
+            }
+            let calls = if node.kind() == "method_invocation" {
+                Calls::Stop
+            } else {
+                calls
+            };
+            let hops = hops.saturating_add(1);
+            pending.extend(next.into_iter().rev().map(|value| (value, hops, calls)));
+        }
+        (!values.texts.is_empty()).then_some(values)
+    }
+
+    /// The number `given` fixes: an integer literal, or one held in a name
+    /// of this file that can hold only that number where it is read.
+    ///
+    /// Unlike a name, it is not followed further: a local that holds a
+    /// constant, or a call to a method, gives no number.
     fn number(&self, given: Node<'_>) -> Option<u32> {
         let given = unwrapped(given);
         if given.kind() == "decimal_integer_literal" {
             return integer(given, self.source);
         }
         let variable = self.variable_named(given)?;
-        let value = self.resolved.value(variable, given.start_byte())?;
+        let value = self.resolved.value(variable, given)?;
         (value.kind() == "decimal_integer_literal")
             .then(|| integer(value, self.source))
             .flatten()
+    }
+
+    /// The size in bits of the key code matching `rule` builds, when the
+    /// file shows how many bytes it takes: the length the code passes, or
+    /// else the length of the array the bytes are in.
+    ///
+    /// A length passed that cannot be read gives no size: the key is then
+    /// some part of the array. Neither does a length of 0, or one over
+    /// [`MAX_KEY_BYTES`].
+    fn key_bits(&self, rule: &Rule, arguments: Node<'_>) -> Option<u32> {
+        let bytes = argument(arguments, rule.key_bytes_argument?)?;
+        let length = rule
+            .key_length_argument
+            .and_then(|index| argument(arguments, index));
+        let count = match length {
+            Some(length) => self.number(length)?,
+            None => self.array_length(bytes)?,
+        };
+        // Java refuses a key of no bytes, so a length of 0 is not a size.
+        let is_key = count > 0 && usize::try_from(count).is_ok_and(|count| count <= MAX_KEY_BYTES);
+        count.checked_mul(8).filter(|_| is_key)
+    }
+
+    /// How many elements the array `given` has: one made in place, as
+    /// `new byte[16]` or `new byte[] {1, 2}`, or one held in a name of
+    /// this file that can hold only that array where it is read.
+    ///
+    /// An array keeps the length it is made with, whatever is written
+    /// into it later. The length is a number [`Self::number`] reads, or
+    /// the count of the elements written out. As with a number, a name is
+    /// not followed further. A name that also holds `null` at some point
+    /// can still hold only the one array.
+    fn array_length(&self, given: Node<'_>) -> Option<u32> {
+        let given = unwrapped(given);
+        let made = if given.kind() == "array_creation_expression" {
+            given
+        } else {
+            let variable = self.variable_named(given)?;
+            let reading = self.resolved.values(variable, given)?;
+            let mut arrays = reading
+                .values
+                .into_iter()
+                .map(unwrapped)
+                .filter(|value| value.kind() != "null_literal");
+            let only = arrays.next()?;
+            if reading.is_open || arrays.next().is_some() {
+                return None;
+            }
+            only
+        };
+        match made.kind() {
+            "array_creation_expression" => match made.child_by_field_name("value") {
+                Some(written) => element_count(written),
+                None => self.number(length_expression(made)?),
+            },
+            // `byte[] key = {1, 2};`
+            "array_initializer" => element_count(made),
+            _ => None,
+        }
     }
 
     /// Whether `given` is a digest by its type: built as `new SHA1Digest()`,
@@ -1127,16 +1636,23 @@ impl<'tree> File<'_, 'tree> {
             }
             _ => self
                 .variable_named(current)
-                .and_then(|variable| self.resolved.names.variables.get(variable))
+                .and_then(|variable| self.resolved.declared(variable))
                 .and_then(|variable| declared_type(variable.declared)),
         };
         declared_type.is_some_and(names_digest)
     }
 
     /// The variable a plain name or a path such as `Crypto.NAME` refers to.
-    fn variable_named(&self, given: Node<'_>) -> Option<usize> {
+    fn variable_named(&self, given: Node<'_>) -> Option<VariableIndex> {
         match given.kind() {
             "identifier" => self.resolved.variable(given),
+            "field_access"
+                if given
+                    .child_by_field_name("object")
+                    .is_some_and(|object| object.kind() == "this") =>
+            {
+                self.resolved.this_field(given, self.source)
+            }
             "field_access" => {
                 let (types, field) = path_parts(given, self.source)?;
                 // The first part must name a type: a variable of that name
@@ -1145,7 +1661,7 @@ impl<'tree> File<'_, 'tree> {
                 if self.resolved.variable(first).is_some() {
                     return None;
                 }
-                self.resolved.constant_at_path(first, &types, &field)
+                self.resolved.static_at_path(first, &types, &field)
             }
             _ => None,
         }
@@ -1188,6 +1704,32 @@ fn same_key_family(generator: &Algorithm, made: &Algorithm) -> bool {
     generator == made || (elliptic(generator) && elliptic(made))
 }
 
+/// The syntax tree of `source`, unless the parser takes longer than `limit`.
+fn parse(parser: &mut Parser, source: &[u8], limit: Duration) -> Result<Tree, ScanError> {
+    let started = Instant::now();
+    let mut is_late = false;
+    // The parser asks this every few steps, and a step is short whatever
+    // the source.
+    let mut check = |_: &ParseState| {
+        is_late = started.elapsed() >= limit;
+        if is_late {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    };
+    let tree = parser.parse_with_options(
+        &mut |from, _| source.get(from..).unwrap_or_default(),
+        None,
+        Some(ParseOptions::new().progress_callback(&mut check)),
+    );
+    tree.ok_or(if is_late {
+        ScanError::TooSlow
+    } else {
+        ScanError::NoTree
+    })
+}
+
 /// A type the file declares, and the stretch of the file its name is in scope for.
 #[derive(Debug)]
 struct Declared {
@@ -1199,12 +1741,13 @@ struct Declared {
 /// Where in one file a class is what its simple name means.
 ///
 /// A type of that name declared in the file wins wherever it is in scope.
-/// Elsewhere a single-type import decides, and without one an on-demand
-/// import of the class's package brings it in.
+/// Elsewhere a single-type import decides. Without one, a class of that
+/// name in the file's own package does, when a [`ClassFile`] in the same
+/// directory declares it. Then an on-demand import of the class's package,
+/// or of a module that has it, brings it in.
 ///
-/// Two types declared in other files can hide the class too, and are not
-/// seen here: a member type an enclosing class inherits, and a type in the
-/// file's own package, which hides an on-demand import.
+/// Other types declared in other files can hide the class too, and are not
+/// seen here: the crate's documentation lists them.
 #[derive(Debug, PartialEq, Eq)]
 enum Meaning {
     /// The same answer for the whole file.
@@ -1217,7 +1760,12 @@ enum Meaning {
 impl Meaning {
     /// Works the answer out once for a file, so that asking it for each
     /// call costs the same however many imports and types the file has.
-    fn read(class: &ClassName, imports: &Imports, declared: &[Declared]) -> Self {
+    fn read(
+        class: &ClassName,
+        imports: &Imports,
+        declared: &[Declared],
+        beside: &HashSet<&str>,
+    ) -> Self {
         let mut same_named = imports
             .single
             .iter()
@@ -1230,7 +1778,10 @@ impl Meaning {
         let is_imported = if same_named.peek().is_some() {
             same_named.any(|import| *import == class.full)
         } else {
-            imports.on_demand.contains(&class.package)
+            // In the class's own package, the one declared beside is it.
+            let is_hidden = beside.contains(class.simple.as_str())
+                && imports.package.as_ref() != Some(&class.package);
+            !is_hidden && imports.on_demand.contains(&class.package)
         };
         if !is_imported {
             return Self::Everywhere(false);
@@ -1408,31 +1959,42 @@ fn this_field_type<'tree>(access: Node<'tree>, source: &[u8]) -> Option<Node<'tr
     declaration.child_by_field_name("type")
 }
 
-/// The type imports of one file. Static imports bring in members, not
-/// types, and are left out.
+/// The package of one file and its type imports. Static imports bring in
+/// members, not types, and are left out.
 #[derive(Debug, Default)]
 struct Imports {
+    /// The package the file says it is in.
+    package: Option<String>,
     /// `import javax.crypto.Cipher;` as `javax.crypto.Cipher`.
     single: Vec<String>,
-    /// `import javax.crypto.*;` as `javax.crypto`.
+    /// `import javax.crypto.*;` as `javax.crypto`, and the packages that
+    /// the modules imported bring in.
     on_demand: Vec<String>,
 }
 
 impl Imports {
-    fn read(root: Node<'_>, source: &[u8]) -> Self {
+    fn read(root: Node<'_>, source: &[u8], modules: &ModuleTable) -> Self {
         let mut imports = Self::default();
+        let mut has_method = false;
         let mut walker = root.walk();
-        for declaration in root
-            .children(&mut walker)
-            .filter(|node| node.kind() == "import_declaration")
-        {
+        for declaration in root.children(&mut walker) {
+            match declaration.kind() {
+                "import_declaration" | "package_declaration" => {}
+                "method_declaration" => {
+                    has_method = true;
+                    continue;
+                }
+                _ => continue,
+            }
             let mut is_static = false;
+            let mut is_module = false;
             let mut is_on_demand = false;
             let mut name = None;
             let mut parts = declaration.walk();
             for part in declaration.children(&mut parts) {
                 match part.kind() {
                     "static" => is_static = true,
+                    "module" => is_module = true,
                     "asterisk" => is_on_demand = true,
                     "identifier" | "scoped_identifier" => {
                         name = Some(qualified_name(part, source));
@@ -1441,13 +2003,36 @@ impl Imports {
                 }
             }
             match name {
-                Some(name) if !is_static && is_on_demand => imports.on_demand.push(name),
-                Some(name) if !is_static => imports.single.push(name),
-                _ => {}
+                None => {}
+                Some(name) if declaration.kind() == "package_declaration" => {
+                    imports.package = Some(name);
+                }
+                Some(_) if is_static => {}
+                Some(name) if is_module => {
+                    imports.on_demand.extend_from_slice(modules.packages(&name));
+                }
+                Some(name) if is_on_demand => imports.on_demand.push(name),
+                Some(name) => imports.single.push(name),
             }
+        }
+        // A compact source file, whose methods sit in no class, imports
+        // `java.base` without saying so. Java gives it no package. Broken
+        // code can leave a method outside its class too.
+        if has_method && imports.package.is_none() && !root.has_error() {
+            imports.on_demand.extend_from_slice(modules.base());
         }
         imports
     }
+}
+
+/// Each match with its place.
+fn indexed<'matches, 'tree>(
+    matches: &'matches [Match<'tree>],
+) -> impl DoubleEndedIterator<Item = (MatchIndex, &'matches Match<'tree>)> {
+    matches
+        .iter()
+        .enumerate()
+        .map(|(index, found)| (MatchIndex(index), found))
 }
 
 /// The argument at `index`, counted from 0. Comments between arguments
@@ -1458,6 +2043,59 @@ fn argument(arguments: Node<'_>, index: usize) -> Option<Node<'_>> {
         .named_children(&mut walker)
         .filter(|node| !node.is_extra())
         .nth(index)
+}
+
+/// The argument at `position`.
+fn placed(arguments: Node<'_>, position: Position) -> Option<Node<'_>> {
+    match position {
+        Position::At(index) => argument(arguments, index),
+        Position::Last => {
+            let mut walker = arguments.walk();
+            arguments
+                .named_children(&mut walker)
+                .filter(|node| !node.is_extra())
+                .last()
+        }
+    }
+}
+
+/// The expression that gives the length of an array made as `new
+/// byte[n]`: `n`. `None` for an array of arrays, or one made from the
+/// elements written out.
+fn length_expression(made: Node<'_>) -> Option<Node<'_>> {
+    let mut walker = made.walk();
+    let mut dimensions = made.children_by_field_name("dimensions", &mut walker);
+    let only = dimensions.next().filter(|_| dimensions.next().is_none())?;
+    if only.kind() != "dimensions_expr" {
+        return None;
+    }
+    let mut walker = only.walk();
+    only.named_children(&mut walker).find(|child| {
+        !child.is_extra() && child.kind() != "annotation" && child.kind() != "marker_annotation"
+    })
+}
+
+/// The name that has to be looked up to read the length of the array
+/// `given` makes in place, as `SIZE` in `new byte[SIZE]`.
+fn length_name(given: Node<'_>) -> Option<Node<'_>> {
+    let made = unwrapped(given);
+    if made.kind() != "array_creation_expression" {
+        return None;
+    }
+    name_used(length_expression(made)?)
+}
+
+/// How many elements `written` lists, as 2 in `{1, 2}`; `None` past
+/// [`MAX_KEY_BYTES`].
+fn element_count(written: Node<'_>) -> Option<u32> {
+    let mut walker = written.walk();
+    // Comments are named children too, and are not elements.
+    let count = written
+        .named_children(&mut walker)
+        .filter(|child| !child.is_extra())
+        .take(MAX_KEY_BYTES.saturating_add(1))
+        .count();
+    u32::try_from(count).ok().filter(|_| count <= MAX_KEY_BYTES)
 }
 
 /// The expression inside any parentheses and casts around `node`:
@@ -1497,6 +2135,38 @@ fn builds_inline(given: Node<'_>, source: &[u8]) -> bool {
     }
 }
 
+/// The names in `given` that have to be looked up to read its values: a
+/// name or the first part of a path such as `Crypto.NAME`, in each branch
+/// of a `?:`, and what a method is called on, also inside parentheses or a
+/// cast.
+fn value_names(given: Node<'_>) -> Vec<Node<'_>> {
+    let mut names = Vec::new();
+    let mut pending = vec![given];
+    let mut looked = 0_usize;
+    while let Some(node) = pending.pop() {
+        looked = looked.saturating_add(1);
+        if looked > MAX_VALUE_NODES {
+            break;
+        }
+        let node = unwrapped(node);
+        match node.kind() {
+            "identifier" => names.push(node),
+            "field_access" => names.extend(leftmost(node)),
+            "ternary_expression" => pending.extend(
+                ["alternative", "consequence"]
+                    .into_iter()
+                    .filter_map(|field| node.child_by_field_name(field)),
+            ),
+            "method_invocation" => names.extend(
+                node.child_by_field_name("object")
+                    .filter(|object| object.kind() == "identifier"),
+            ),
+            _ => {}
+        }
+    }
+    names
+}
+
 /// The name in `given` that has to be looked up to read it: the name
 /// itself, or the first part of a path such as `Crypto.NAME`, also inside
 /// parentheses or a cast.
@@ -1507,49 +2177,6 @@ fn name_used(given: Node<'_>) -> Option<Node<'_>> {
         "field_access" => leftmost(given),
         _ => None,
     }
-}
-
-/// The first name of a path of plain names, `Outer` in `Outer.Inner.NAME`,
-/// when the path is no longer than a constant's can be.
-fn leftmost(path: Node<'_>) -> Option<Node<'_>> {
-    let mut current = path;
-    for _ in 0..=MAX_PATH_TYPES {
-        match current.kind() {
-            "identifier" => return Some(current),
-            "field_access" => current = current.child_by_field_name("object")?,
-            _ => return None,
-        }
-    }
-    None
-}
-
-/// The type names and the field of a path such as `Outer.Inner.NAME`.
-fn path_parts(path: Node<'_>, source: &[u8]) -> Option<(Vec<String>, String)> {
-    let field = path.child_by_field_name("field")?;
-    if field.kind() != "identifier" {
-        return None;
-    }
-    let mut types = Vec::new();
-    let mut current = path.child_by_field_name("object")?;
-    loop {
-        if types.len() >= MAX_PATH_TYPES {
-            return None;
-        }
-        match current.kind() {
-            "identifier" => {
-                types.push(text(current, source).into_owned());
-                break;
-            }
-            "field_access" => {
-                let part = current.child_by_field_name("field")?;
-                types.push(text(part, source).into_owned());
-                current = current.child_by_field_name("object")?;
-            }
-            _ => return None,
-        }
-    }
-    types.reverse();
-    Some((types, text(field, source).into_owned()))
 }
 
 /// The text of a plain string literal, when it can be a name.
@@ -1594,14 +2221,262 @@ fn text<'source>(node: Node<'_>, source: &'source [u8]) -> Cow<'source, str> {
     String::from_utf8_lossy(source.get(node.byte_range()).unwrap_or_default())
 }
 
-/// The start of the code as one line of bounded length.
-fn snippet(node: Node<'_>, source: &[u8]) -> String {
-    let range = node.byte_range();
-    let end = range
-        .end
-        .min(range.start.saturating_add(MAX_SNIPPET_SOURCE_BYTES));
-    let is_cut = end < range.end;
-    let text = String::from_utf8_lossy(source.get(range.start..end).unwrap_or_default());
+/// The snippet of the call or constructor `node`, up to the end of its
+/// arguments. The body of an anonymous class after them is other code.
+///
+/// Its own arguments keep their literals: the name of an algorithm or of a
+/// provider. See [`Excerpt`] for what is left out.
+fn call_snippet(node: Node<'_>, arguments: Node<'_>, source: &[u8]) -> String {
+    let mut excerpt = Excerpt::of_callee(node, arguments, source);
+    let mut walker = arguments.walk();
+    for part in arguments.children(&mut walker) {
+        if excerpt.is_full() {
+            break;
+        }
+        excerpt.add(part, Literals::Keep);
+    }
+    one_line(&excerpt.code)
+}
+
+/// The snippet of code that builds a key, `node`, with the bytes of the
+/// key left out: `new SecretKeySpec(…, "AES")`.
+///
+/// The argument at `bytes`, counted from 0, can be the secret itself,
+/// written as a string or an array. It stays only when it is a plain name,
+/// such as `key` or `this.key`.
+fn key_snippet(node: Node<'_>, arguments: Node<'_>, bytes: usize, source: &[u8]) -> String {
+    let mut excerpt = Excerpt::of_callee(node, arguments, source);
+    let mut walker = arguments.walk();
+    let given = arguments
+        .named_children(&mut walker)
+        .filter(|child| !child.is_extra());
+    let mut separator = "(";
+    for (index, argument) in given.enumerate() {
+        if excerpt.is_full() {
+            break;
+        }
+        excerpt.push(separator);
+        separator = ", ";
+        if index == bytes && !is_name_or_path(argument) {
+            excerpt.push("…");
+        } else {
+            excerpt.end = argument.start_byte();
+            excerpt.add(argument, Literals::Keep);
+        }
+    }
+    excerpt.push(if separator == "(" { "()" } else { ")" });
+    one_line(&excerpt.code)
+}
+
+/// The snippet of the constant `name`, declared with the literal `value`:
+/// what `declaration` says of all its constants, then this one alone.
+///
+/// The others can hold a secret: in `static final String ALGORITHM =
+/// "AES", PASSWORD = "…";` only the first is a name.
+fn constant_snippet(
+    declaration: Node<'_>,
+    name: Node<'_>,
+    value: Node<'_>,
+    source: &[u8],
+) -> String {
+    let mut excerpt = Excerpt::new(declaration.start_byte(), source);
+    let mut walker = declaration.walk();
+    for part in declaration
+        .children(&mut walker)
+        .take_while(|part| part.kind() != "variable_declarator")
+    {
+        excerpt.add(part, Literals::Hide);
+    }
+    excerpt.push(" ");
+    excerpt.end = name.start_byte();
+    excerpt.add(name, Literals::Hide);
+    // A comment can stand on either side of the `=`.
+    let between = name.end_byte()..value.start_byte();
+    let is_plain = source.get(between).is_some_and(|between| {
+        between
+            .iter()
+            .all(|&byte| byte == b'=' || byte.is_ascii_whitespace())
+    });
+    if !is_plain {
+        excerpt.push(" = ");
+        excerpt.end = value.start_byte();
+    }
+    excerpt.add(value, Literals::Keep);
+    excerpt.push(";");
+    one_line(&excerpt.code)
+}
+
+/// Whether the string and character literals of a part of the code stay in
+/// an [`Excerpt`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Literals {
+    Keep,
+    Hide,
+}
+
+impl Literals {
+    /// What holds for `part`, a child of `node`, when `self` holds for
+    /// `node`.
+    ///
+    /// A literal is still what the call takes inside parentheses, a cast,
+    /// `"SHA" + size`, `name = "AES"` and the results of `a ? b : c` or a
+    /// `switch`. Inside anything else, such as the arguments of another
+    /// call, a condition or a `case` label, it is not.
+    fn inside(self, node: Node<'_>, part: Node<'_>) -> Self {
+        let passes = match (node.kind(), part.kind()) {
+            (
+                "parenthesized_expression"
+                | "cast_expression"
+                | "assignment_expression"
+                | "expression_statement"
+                | "yield_statement",
+                _,
+            )
+            // Of the statements in a `switch`, only a rule's expression and
+            // a `yield` give a result.
+            | ("switch_expression", "switch_block")
+            | ("switch_block", "switch_rule" | "switch_block_statement_group")
+            | ("switch_rule", "expression_statement" | "block")
+            | ("switch_block_statement_group", "block" | "yield_statement")
+            | ("block", "yield_statement") => true,
+            // Only code that does not parse has a literal as a condition.
+            ("ternary_expression", _) => node.child_by_field_name("condition") != Some(part),
+            ("binary_expression", _) => node
+                .child_by_field_name("operator")
+                .is_some_and(|operator| operator.kind() == "+"),
+            _ => false,
+        };
+        if passes { self } else { Self::Hide }
+    }
+}
+
+/// Source text for a report, without the places that can hold a secret:
+/// code can write one out, and reports are passed on to others.
+///
+/// A string or character literal becomes `…` unless the code around it
+/// keeps it, and so do the elements of an array written out and code that
+/// does not parse. A comment is left out.
+struct Excerpt<'source> {
+    source: &'source [u8],
+    code: Vec<u8>,
+    /// Where the source added last ends. What lies between there and the
+    /// next part added is white space.
+    end: usize,
+    /// How many more nodes may be looked at; none once it is cut short.
+    nodes_left: usize,
+}
+
+impl<'source> Excerpt<'source> {
+    /// An empty excerpt, of the source from `start` on.
+    fn new(start: usize, source: &'source [u8]) -> Self {
+        Self {
+            source,
+            code: Vec::new(),
+            end: start,
+            nodes_left: MAX_SNIPPET_NODES,
+        }
+    }
+
+    /// The part of the call or constructor `node` before its `arguments`.
+    fn of_callee(node: Node<'_>, arguments: Node<'_>, source: &'source [u8]) -> Self {
+        let mut excerpt = Self::new(node.start_byte(), source);
+        let mut walker = node.walk();
+        for part in node
+            .children(&mut walker)
+            .take_while(|part| part.start_byte() < arguments.start_byte())
+        {
+            excerpt.add(part, Literals::Hide);
+        }
+        excerpt.add_source(arguments.start_byte());
+        excerpt
+    }
+
+    /// Whether there is as much code as a snippet is made from.
+    fn is_full(&self) -> bool {
+        self.code.len() > MAX_SNIPPET_SOURCE_BYTES || self.nodes_left == 0
+    }
+
+    fn push(&mut self, text: &str) {
+        self.code.extend_from_slice(text.as_bytes());
+    }
+
+    /// Adds the source up to `end`, as far as a snippet can use it and one
+    /// byte more, so that longer code is still seen to be cut.
+    fn add_source(&mut self, end: usize) {
+        let text = self.source.get(self.end..end).unwrap_or_default();
+        let most = MAX_SNIPPET_SOURCE_BYTES.saturating_add(1);
+        self.code
+            .extend_from_slice(text.get(..most).unwrap_or(text));
+        self.end = end;
+    }
+
+    /// Adds `node`, its string and character literals as `literals` says.
+    ///
+    /// It goes no further than a snippet does, and ends in `…` where it
+    /// runs out of nodes. It keeps its own stack, since code can nest to
+    /// any depth.
+    fn add(&mut self, node: Node<'_>, literals: Literals) {
+        let mut pending = vec![(node, literals)];
+        while let Some((node, literals)) = pending.pop() {
+            if self.is_full() {
+                return;
+            }
+            self.add_source(node.start_byte());
+            let shown = match node.kind() {
+                _ if node.is_error() => Some("…"),
+                // A comment can part two words.
+                _ if node.is_extra() => Some(" "),
+                "string_literal" | "character_literal" if literals == Literals::Hide => Some("…"),
+                // The second is an array in an annotation.
+                "array_initializer" | "element_value_array_initializer"
+                    if node.named_child_count() > 0 =>
+                {
+                    Some("{…}")
+                }
+                _ => None,
+            };
+            if let Some(shown) = shown {
+                self.push(shown);
+                self.end = node.end_byte();
+            } else if node.child_count() == 0 || node.kind() == "string_literal" {
+                self.add_source(node.end_byte());
+            } else {
+                let mut walker = node.walk();
+                let parts: Vec<Node<'_>> =
+                    node.children(&mut walker).take(self.nodes_left).collect();
+                self.nodes_left = self.nodes_left.saturating_sub(parts.len());
+                if self.nodes_left == 0 {
+                    self.push("…");
+                    return;
+                }
+                pending.extend(
+                    parts
+                        .into_iter()
+                        .rev()
+                        .map(|part| (part, literals.inside(node, part))),
+                );
+            }
+        }
+    }
+}
+
+/// Whether `node` is a name, or a path of names such as `this.key`.
+fn is_name_or_path(node: Node<'_>) -> bool {
+    let mut current = node;
+    while current.kind() == "field_access" {
+        match current.child_by_field_name("object") {
+            Some(object) => current = object,
+            None => return false,
+        }
+    }
+    matches!(current.kind(), "identifier" | "this" | "super")
+}
+
+/// The start of `code` as one line of bounded length.
+fn one_line(code: &[u8]) -> String {
+    let end = code.len().min(MAX_SNIPPET_SOURCE_BYTES);
+    let is_cut = end < code.len();
+    let text = String::from_utf8_lossy(code.get(..end).unwrap_or_default());
     // The cut may fall inside a character, which then reads as U+FFFD.
     let text = if is_cut {
         text.trim_end_matches(char::REPLACEMENT_CHARACTER)
@@ -1629,11 +2504,16 @@ mod tests {
     use shorline_core::{Function, Primitive};
 
     use super::*;
+    use crate::scope::{MAX_DEFINITIONS, MAX_PATH_TYPES};
 
     fn scan(source: &str) -> Scan {
         Analyzer::new()
             .unwrap()
-            .scan(Path::new("Sample.java"), source.as_bytes())
+            .scan(
+                Path::new("Sample.java"),
+                source.as_bytes(),
+                &ClassFiles::default(),
+            )
             .unwrap()
     }
 
@@ -1750,6 +2630,196 @@ mod tests {
     }
 
     #[test]
+    fn a_module_import_brings_in_the_classes_of_its_packages() {
+        let calls = "class A { void a(byte[] key) throws Exception {\n\
+                     Cipher.getInstance(\"DES\");\n\
+                     MessageDigest.getInstance(\"MD5\");\n\
+                     new SecretKeySpec(key, \"AES\");\n\
+                     new ECGenParameterSpec(\"secp256r1\");\n\
+                     SSLContext.getInstance(\"TLSv1.2\");\n\
+                     } }\n";
+        for module in ["java.base", "java.se", "java . base"] {
+            let source = format!("import module {module};\n{calls}");
+            assert!(!scan(&source).syntax_errors, "{module}");
+            assert_eq!(
+                seen(&source)
+                    .iter()
+                    .map(|(_, line)| *line)
+                    .collect::<Vec<_>>(),
+                [3, 4, 5, 6, 7],
+                "{module}"
+            );
+        }
+
+        // These modules do not bring in the JCA.
+        for module in ["java.sql", "java.xml.crypto", "org.example.base"] {
+            let source = format!("import module {module};\n{calls}");
+            assert!(!scan(&source).syntax_errors, "{module}");
+            assert_eq!(seen(&source), [], "{module}");
+        }
+    }
+
+    #[test]
+    fn a_module_import_gives_way_to_a_single_import_and_to_a_type_of_the_file() {
+        let call = "class A { Object a() { return Cipher.getInstance(\"DES\"); } }\n";
+        let seen_with = |import: &str, after: &str| {
+            names_seen(&format!(
+                "import module java.base;\n{import}\n{call}{after}"
+            ))
+        };
+
+        assert_eq!(seen_with("", ""), ["DES"]);
+        assert_eq!(seen_with("import javax.crypto.Cipher;", ""), ["DES"]);
+        assert_eq!(seen_with("import org.example.Cipher;", ""), [""; 0]);
+        assert_eq!(seen_with("", "class Cipher {}\n"), [""; 0]);
+        // A `Cipher` in that package would win, but no file here shows one.
+        assert_eq!(seen_with("import org.example.*;", ""), ["DES"]);
+    }
+
+    #[test]
+    fn only_a_module_import_as_java_writes_it_is_one() {
+        let call = "class A { Object a() { return Cipher.getInstance(\"DES\"); } }\n";
+        for import in [
+            "import module java.base",
+            "import static module java.base;",
+            "import module java.base.*;",
+        ] {
+            assert!(scan(&format!("{import}\n{call}")).syntax_errors, "{import}");
+        }
+
+        // A class and a package, of a package named `module`.
+        let source = format!("import module.Cipher;\nimport javax.crypto.*;\n{call}");
+        assert!(!scan(&source).syntax_errors);
+        assert_eq!(seen(&source), []);
+        let source = format!("import module.java.base.*;\n{call}");
+        assert!(!scan(&source).syntax_errors);
+        assert_eq!(seen(&source), []);
+    }
+
+    #[test]
+    fn a_compact_source_file_has_the_base_module_with_no_import() {
+        let main = "void main() throws Exception { Cipher.getInstance(\"DES\"); }\n";
+        assert_eq!(names_seen(main), ["DES"]);
+        let with_class = format!("class Help {{}}\n{main}");
+        assert_eq!(names_seen(&with_class), ["DES"]);
+        let own = format!("{main}class Cipher {{}}\n");
+        assert_eq!(seen(&own), []);
+
+        // Java gives such a file no package.
+        assert_eq!(seen(&format!("package p;\n{main}")), []);
+        // A brace too many leaves a method outside its class.
+        let broken = format!("class A {{ void a() {{ }} }}\n{main}}}\n");
+        assert!(scan(&broken).syntax_errors);
+        assert_eq!(seen(&broken), []);
+        // Methods in a class are no such file.
+        assert_eq!(seen(&format!("class A {{ {main} }}\n")), []);
+    }
+
+    #[test]
+    fn a_class_in_a_file_beside_hides_the_import_of_a_package_or_module() {
+        let analyzer = Analyzer::new().unwrap();
+        let class_files: ClassFiles = [
+            ("Cipher.java", "class Cipher {}"),
+            ("net/Mac.java", "enum Mac { ONE }"),
+            ("net/sub/Cipher.java", "class Cipher {}"),
+            ("jdk/Cipher.java", "package javax.crypto; class Cipher {}"),
+            ("own/Cipher.java", "package org.example; class Cipher {}"),
+        ]
+        .into_iter()
+        .filter_map(|(path, source)| {
+            analyzer.class_file(Path::new(path), || Ok(source.as_bytes().to_vec()))
+        })
+        .collect();
+        let names = |path: &str, head: &str, class: &str| -> Vec<String> {
+            let source =
+                format!("{head}\nclass A {{ Object a = {class}.getInstance(\"DES\"); }}\n");
+            let scan = analyzer
+                .scan(Path::new(path), source.as_bytes(), &class_files)
+                .unwrap();
+            assert!(!scan.syntax_errors, "{source}");
+            scan.findings.iter().map(Finding::variant_name).collect()
+        };
+        let hidden = [""; 0];
+
+        for head in ["import javax.crypto.*;", "import module java.base;"] {
+            assert_eq!(names("net/A.java", head, "Mac"), hidden, "{head}");
+            assert_eq!(names("A.java", head, "Cipher"), hidden, "{head}");
+            // Only a file in the same directory counts, and only for its
+            // own name.
+            assert_eq!(names("net/A.java", head, "Cipher"), ["DES"], "{head}");
+            assert_eq!(names("other/A.java", head, "Mac"), ["DES"], "{head}");
+        }
+
+        // What names the JDK's class is not hidden.
+        let single = "import javax.crypto.Mac;";
+        assert_eq!(names("net/A.java", single, "Mac"), ["DES"]);
+        assert_eq!(names("net/A.java", "", "javax.crypto.Mac"), ["DES"]);
+        // In the package `javax.crypto`, the class beside is the JDK's.
+        let jdk = "package javax.crypto;\nimport javax.crypto.*;";
+        assert_eq!(names("jdk/A.java", jdk, "Cipher"), ["DES"]);
+        // A class of another package is not in scope without an import.
+        let own = "package org.example;\nimport javax.crypto.*;";
+        assert_eq!(names("own/A.java", own, "Cipher"), hidden);
+        assert_eq!(names("jdk/A.java", own, "Cipher"), ["DES"]);
+        assert_eq!(
+            names("own/A.java", "import javax.crypto.*;", "Cipher"),
+            ["DES"]
+        );
+    }
+
+    #[test]
+    fn a_file_is_a_class_file_only_when_it_declares_the_class_it_is_named_after() {
+        let analyzer = Analyzer::new().unwrap();
+        let class_file = |path: &str, source: &str| {
+            analyzer.class_file(Path::new(path), || Ok(source.as_bytes().to_vec()))
+        };
+        let mac = |package: Option<&str>| {
+            Some(ClassFile {
+                directory: PathBuf::from("net"),
+                package: package.map(str::to_owned),
+                class: "Mac".to_owned(),
+            })
+        };
+
+        for source in [
+            "class Mac {}",
+            "public final class Mac {}",
+            "interface Mac {}",
+            "enum Mac { ONE }",
+            "record Mac(String name) {}",
+            "@interface Mac {}",
+            "import java.util.*;\nclass Other {}\n/* here */ class Mac {}",
+        ] {
+            assert_eq!(class_file("net/Mac.java", source), mac(None), "{source}");
+        }
+        assert_eq!(
+            class_file("net/Mac.java", "package org . example;\nclass Mac {}"),
+            mac(Some("org.example"))
+        );
+
+        for source in [
+            "",
+            "/* class Mac {} */",
+            "// class Mac {}",
+            "class Macs {}",
+            "class Other { class Mac {} }",
+        ] {
+            assert_eq!(class_file("net/Mac.java", source), None, "{source}");
+        }
+        assert_eq!(
+            analyzer.class_file(Path::new("net/Mac.java"), || {
+                Err(io::ErrorKind::PermissionDenied.into())
+            }),
+            None
+        );
+        // A file with any other name is not opened.
+        assert_eq!(
+            analyzer.class_file(Path::new("net/Macs.java"), || panic!("opened")),
+            None
+        );
+    }
+
+    #[test]
     fn a_full_name_matches_part_for_part() {
         let call = |object: &str| {
             format!("class A {{ Object a() {{ return {object}.getInstance(\"AES\"); }} }}\n")
@@ -1811,9 +2881,10 @@ mod tests {
         let cipher = rules.first().unwrap().classes.first().unwrap();
         assert_eq!(cipher.simple, "Cipher");
         let imports = Imports {
-            single: Vec::new(),
             on_demand: vec!["javax.crypto".to_owned()],
+            ..Imports::default()
         };
+        let beside = HashSet::new();
         let declared = |name: &str, scope: Range<usize>| Declared {
             name: name.to_owned(),
             scope,
@@ -1827,7 +2898,7 @@ mod tests {
             declared("Cipher", 10..50),
         ];
 
-        let meaning = Meaning::read(cipher, &imports, &declared);
+        let meaning = Meaning::read(cipher, &imports, &declared, &beside);
 
         assert_eq!(meaning, Meaning::Outside(vec![10..50, 60..70]));
         for (place, holds) in [
@@ -1845,21 +2916,26 @@ mod tests {
             assert_eq!(meaning.holds_at(&place), holds, "{place:?}");
         }
         assert_eq!(
-            Meaning::read(cipher, &Imports::default(), &declared),
+            Meaning::read(cipher, &Imports::default(), &declared, &beside),
             Meaning::Everywhere(false)
         );
 
         // A single-type import of the class leaves the same stretches out.
         let single = |class: &str| Imports {
             single: vec![class.to_owned()],
-            on_demand: Vec::new(),
+            ..Imports::default()
         };
         assert_eq!(
-            Meaning::read(cipher, &single("javax.crypto.Cipher"), &declared),
+            Meaning::read(cipher, &single("javax.crypto.Cipher"), &declared, &beside),
             meaning
         );
         assert_eq!(
-            Meaning::read(cipher, &single("org.example.tools.Cipher"), &declared),
+            Meaning::read(
+                cipher,
+                &single("org.example.tools.Cipher"),
+                &declared,
+                &beside
+            ),
             Meaning::Everywhere(false)
         );
     }
@@ -1958,7 +3034,11 @@ mod tests {
                       \x20   Cipher.getInstance(\"DES\");\n\
                       } }\n";
         let scan = analyzer
-            .scan(Path::new("Sample.java"), source.as_bytes())
+            .scan(
+                Path::new("Sample.java"),
+                source.as_bytes(),
+                &ClassFiles::default(),
+            )
             .unwrap();
 
         let found: Vec<(&str, String)> = scan
@@ -2134,7 +3214,7 @@ mod tests {
         );
         let scan = Analyzer::new()
             .unwrap()
-            .scan(Path::new("Sample.java"), &source)
+            .scan(Path::new("Sample.java"), &source, &ClassFiles::default())
             .unwrap();
 
         assert_eq!(scan.findings.len(), 1, "{:?}", scan.findings);
@@ -2262,7 +3342,7 @@ mod tests {
         let ids: Vec<&str> = analyzer.rule_ids().map(RuleId::as_str).collect();
         // The calls of both tables, then the constructors of both.
         assert_eq!(
-            ids.get(..15),
+            ids.get(..19),
             Some(
                 &[
                     "java/jca/cipher",
@@ -2270,24 +3350,28 @@ mod tests {
                     "java/jca/key-pair-generator",
                     "java/jca/key-agreement",
                     "java/jca/key-factory",
+                    "java/jca/secret-key-factory",
                     "java/jca/message-digest",
                     "java/jca/mac",
                     "java/jca/key-generator",
                     "java/jca/kem",
+                    "java/jsse/ssl-context",
                     "java/bc/custom-named-curves",
                     "java/bc/sec-named-curves",
+                    "java/bc/nist-named-curves",
                     "java/bc/ec-named-curve-table",
                     "java/bc/jce-ec-named-curve-table",
                     "java/jca/ec-gen-parameter-spec",
+                    "java/jca/secret-key-spec",
                     "java/bc/rsa-engine",
                 ][..]
             )
         );
         assert_eq!(
             ids.get(ids.len().saturating_sub(2)..),
-            Some(&["java/bc/sha3-digest", "java/name-constant"][..])
+            Some(&["java/bc/ripemd160-digest", "java/name-constant"][..])
         );
-        assert_eq!(ids.len(), 101);
+        assert_eq!(ids.len(), 110);
     }
 
     /// The reported name of each finding, with how sure it is and what kind it is.
@@ -2395,28 +3479,359 @@ class A {
         let source = r#"import javax.crypto.Cipher;
 class Other { static final String NAME = "AES"; }
 class A {
-    static String changeable = "AES";
-    final String perInstance = "AES";
     static final String COMPUTED = "AES".trim();
     static final String JOINED = "AES" + "/GCM/NoPadding";
-    void twice() throws Exception { String name = "AES"; name = "DES"; Cipher.getInstance(name); }
     void grown() throws Exception { String name = "AES"; name += "/GCM/NoPadding"; Cipher.getInstance(name); }
     void late() throws Exception { String name; Cipher.getInstance(name); name = "AES"; }
     void compounded() throws Exception { String name; name += "AES"; Cipher.getInstance(name); }
-    void branches(boolean b) throws Exception {
-        String name;
-        if (b) { name = "AES"; } else { name = "DES"; }
-        Cipher.getInstance(name);
-    }
     void fields() throws Exception {
-        Cipher.getInstance(changeable);
-        Cipher.getInstance(perInstance);
         Cipher.getInstance(COMPUTED);
         Cipher.getInstance(JOINED);
-        Cipher.getInstance(this.perInstance);
         Cipher.getInstance(Elsewhere.NAME);
     }
     void shadowedType() throws Exception { String Other = ""; Cipher.getInstance(Other.NAME); }
+}
+"#;
+        let unknown: Vec<(String, Confidence, FindingKind)> = found(source)
+            .into_iter()
+            .filter(|(_, _, kind)| *kind == FindingKind::SourceCall)
+            .collect();
+        assert_eq!(unknown.len(), 7, "{unknown:?}");
+        for (name, confidence, _) in unknown {
+            assert_eq!(name, "unknown");
+            assert_eq!(confidence, Confidence::Medium);
+        }
+    }
+
+    #[test]
+    fn a_name_given_several_values_gives_a_finding_for_each() {
+        let source = r#"import java.security.MessageDigest;
+import javax.crypto.Cipher;
+class A {
+    static final String LEGACY = "DES";
+    void twice() throws Exception { String name = "AES"; name = "DES"; Cipher.getInstance(name); }
+    void branches(boolean b) throws Exception {
+        String name;
+        if (b) { name = "AES"; } else { name = LEGACY; }
+        Cipher.getInstance(name);
+    }
+    void cases(int k) throws Exception {
+        String digest;
+        switch (k) {
+            case 1: digest = "SHA-1"; break;
+            case 2: digest = "SHA-256"; break;
+            default: throw new IllegalArgumentException();
+        }
+        MessageDigest.getInstance(digest);
+    }
+    void conditional(boolean old) throws Exception {
+        MessageDigest.getInstance(old ? "MD5" : "SHA-256");
+        MessageDigest.getInstance(old ? null : "SHA-512");
+        MessageDigest.getInstance(old ? "SHA-512" : "SHA-512");
+    }
+    void through() throws Exception {
+        String first = old() ? "MD5" : LEGACY_DIGEST;
+        String second = first;
+        MessageDigest.getInstance(second);
+    }
+    void replaced(boolean b) throws Exception {
+        String name = "RC4";
+        if (b) { name = "DES"; }
+        name = "AES";
+        Cipher.getInstance(name);
+    }
+    static final String LEGACY_DIGEST = "SHA-1";
+    static boolean old() { return false; }
+}
+"#;
+        assert_eq!(
+            names_seen(source),
+            [
+                "DES", "AES", "DES", "SHA-1", "SHA-256", "MD5", "SHA-256", "SHA-512", "SHA-512",
+                "MD5", "SHA-1", "AES",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_case_that_falls_into_another_takes_its_value() {
+        let source = r#"import java.security.MessageDigest;
+class A {
+    void fallsThrough(int k) throws Exception {
+        String d;
+        switch (k) {
+            case 1: d = "MD5";
+            case 2: d = "SHA-256"; break;
+            default: d = "SHA-512";
+        }
+        MessageDigest.getInstance(d);
+    }
+    void breaks(int k) throws Exception {
+        String d;
+        switch (k) {
+            case 1: d = "MD5"; break;
+            case 2: d = "SHA-256"; break;
+            default: d = "SHA-512";
+        }
+        MessageDigest.getInstance(d);
+    }
+    void mayBreak(int k, boolean b) throws Exception {
+        String d;
+        switch (k) {
+            case 1: d = "MD5"; if (b) break;
+            default: d = "SHA-256";
+        }
+        MessageDigest.getInstance(d);
+    }
+}
+"#;
+        assert_eq!(
+            names_seen(source),
+            [
+                "SHA-256", "SHA-512", "MD5", "SHA-256", "SHA-512", "MD5", "SHA-256"
+            ]
+        );
+    }
+
+    #[test]
+    fn each_value_is_a_finding_of_its_own_at_the_same_call() {
+        let source = r#"import java.security.MessageDigest;
+class A {
+    static final String STRONG = "SHA-256";
+    void a(boolean old) throws Exception {
+        MessageDigest.getInstance(old ? "MD5" : STRONG);
+    }
+}
+"#;
+        let scan = scan(source);
+        // The constant is read by the call, so it is not reported on its own.
+        let [weak, strong] = scan.findings.as_slice() else {
+            panic!("expected two findings, got {:?}", scan.findings);
+        };
+        assert_eq!(weak.algorithm, Some(Algorithm::Md5));
+        assert_eq!(strong.algorithm, Some(Algorithm::Sha2));
+        for finding in [weak, strong] {
+            assert_eq!(finding.rule_id.as_str(), "java/jca/message-digest");
+            assert_eq!(finding.kind, FindingKind::SourceCall);
+            assert_eq!(finding.location.to_string(), "Sample.java:5");
+            assert_eq!(finding.confidence, Confidence::High);
+            assert_eq!(finding.primitive, Some(Primitive::Hash));
+            assert_eq!(finding.symbol.as_deref(), Some("MessageDigest.getInstance"));
+        }
+    }
+
+    #[test]
+    fn a_method_of_the_file_gives_what_each_of_its_returns_gives() {
+        let source = r#"import java.security.MessageDigest;
+class Binding {
+    static final String DEFAULT = "SHA-256";
+    static String digestFor(String oid) {
+        switch (oid) {
+            case "1": return DEFAULT;
+            case "2": return "SHA-384";
+            default: return null;
+        }
+    }
+    private String chosen(boolean b) { String name = b ? "SHA-1" : "SHA-512"; return name; }
+    static byte[] data(String oid) throws Exception {
+        String digest = Binding.digestFor(oid);
+        return MessageDigest.getInstance(digest).digest();
+    }
+    void own(boolean b) throws Exception {
+        MessageDigest.getInstance(digestFor("1"));
+        MessageDigest.getInstance(this.chosen(b));
+        new Runnable() {
+            public void run() { try { MessageDigest.getInstance(chosen(true)); } catch (Exception e) { } }
+        };
+    }
+}
+"#;
+        // Inside the anonymous class, `chosen` could be a method it
+        // inherits, so that call stays unknown.
+        assert_eq!(
+            names_seen(source),
+            [
+                "SHA-256", "SHA-384", "SHA-256", "SHA-384", "SHA-1", "SHA-512", "unknown",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_method_called_from_a_nested_class_may_be_one_it_inherits() {
+        let source = r#"import javax.crypto.Cipher;
+import java.security.Provider;
+class Outer {
+    private String getName() { return "DES"; }
+    private static String pick() { return "AES"; }
+    void a() {
+        new Provider("x", "1", "y") {
+            void use() throws Exception {
+                Cipher.getInstance(getName());
+                Cipher.getInstance(this.getName());
+                Cipher.getInstance(Outer.pick());
+            }
+        };
+    }
+    static class Inner extends Thread {
+        void use() throws Exception { Cipher.getInstance(pick()); }
+    }
+}
+"#;
+        // A call on the type's name means that type's method wherever it
+        // is written.
+        assert_eq!(names_seen(source), ["unknown", "unknown", "AES", "unknown"]);
+    }
+
+    #[test]
+    fn a_call_with_arguments_may_run_a_method_the_class_inherits() {
+        let source = r#"import java.security.MessageDigest;
+class Hasher extends Base {
+    private static String pick(int bits) { return "MD5"; }
+    private static String plain() { return "SHA-256"; }
+    void a() throws Exception {
+        MessageDigest.getInstance(pick(1));
+        MessageDigest.getInstance(Hasher.pick(1));
+        MessageDigest.getInstance(plain());
+    }
+}
+interface Named extends Runnable {
+    private static String choose(long bits) { return "MD5"; }
+    private static String name() { return "SHA-384"; }
+    default void b() throws Exception {
+        MessageDigest.getInstance(choose(1L));
+        MessageDigest.getInstance(name());
+    }
+}
+enum Kind implements Runnable {
+    ONE;
+    private static String select(short bits) { return "MD5"; }
+    public void run() { try { MessageDigest.getInstance(select((short) 1)); } catch (Exception e) { } }
+}
+class Alone {
+    private static String take(byte bits) { return "SHA-512"; }
+    void c() throws Exception { MessageDigest.getInstance(take((byte) 1)); }
+}
+"#;
+        // `Base` is in another file, and may declare `pick(String)`. An
+        // interface may too, but that is not looked for.
+        assert_eq!(
+            names_seen(source),
+            [
+                "unknown", "unknown", "SHA-256", "MD5", "SHA-384", "MD5", "SHA-512",
+            ]
+        );
+    }
+
+    #[test]
+    fn two_spellings_of_one_name_are_one_finding() {
+        let source = r#"import java.security.MessageDigest;
+class A {
+    void a(boolean fips) throws Exception {
+        MessageDigest.getInstance(fips ? "SHA-1" : "SHA1");
+        MessageDigest.getInstance(fips ? "sha-256" : "SHA-256");
+    }
+}
+"#;
+        assert_eq!(names_seen(source), ["SHA-1", "SHA-256"]);
+    }
+
+    #[test]
+    fn a_size_or_curve_is_read_as_a_name_is_when_it_has_one_value() {
+        let source = r#"import java.security.KeyPairGenerator;
+import java.security.spec.ECGenParameterSpec;
+class A {
+    private static String curve() { return "secp256r1"; }
+    void replaced() throws Exception {
+        int bits = 1024;
+        bits = 2048;
+        KeyPairGenerator g = KeyPairGenerator.getInstance("RSA");
+        g.initialize(bits);
+    }
+    void method() throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("EC");
+        g.initialize(new ECGenParameterSpec(curve()));
+    }
+    void several(boolean b) throws Exception {
+        int bits = b ? 2048 : 4096;
+        KeyPairGenerator g = KeyPairGenerator.getInstance("RSA");
+        g.initialize(bits);
+        KeyPairGenerator h = KeyPairGenerator.getInstance("EC");
+        h.initialize(new ECGenParameterSpec(b ? "secp256r1" : "secp384r1"));
+    }
+}
+"#;
+        let scan = scan(source);
+        let read: Vec<(String, Option<u32>, Option<String>)> = scan
+            .findings
+            .iter()
+            .map(|finding| {
+                (
+                    finding.variant_name(),
+                    finding.parameters.key_size,
+                    finding.parameters.curve.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            read,
+            [
+                ("RSA-2048".to_owned(), Some(2048), None),
+                (
+                    "EC-secp256r1".to_owned(),
+                    None,
+                    Some("secp256r1".to_owned())
+                ),
+                ("RSA".to_owned(), None, None),
+                // A spec whose curve is not read stays its own finding.
+                ("EC".to_owned(), None, None),
+                ("EC".to_owned(), None, None),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_name_that_may_hold_another_value_stays_unknown() {
+        let source = r#"import javax.crypto.Cipher;
+class A {
+    void afterTheCall(boolean b) throws Exception {
+        String name = "AES";
+        for (int i = 0; i < 2; i++) { Cipher.getInstance(name); name = "DES"; }
+    }
+    void otherBranch(boolean b) throws Exception {
+        String name = "AES";
+        if (b) { name = "DES"; } else { Cipher.getInstance(name); }
+    }
+    void otherCase(int k) throws Exception {
+        String name = "AES";
+        switch (k) {
+            case 1: name = "DES"; break;
+            default: Cipher.getInstance(name);
+        }
+    }
+    void many(int k) throws Exception {
+        Cipher.getInstance(k == 0 ? "A0" : k == 1 ? "A1" : k == 2 ? "A2" : k == 3 ? "A3"
+            : k == 4 ? "A4" : k == 5 ? "A5" : k == 6 ? "A6" : k == 7 ? "A7" : "A8");
+    }
+    void calls() throws Exception {
+        Cipher.getInstance(replaceable());
+        Cipher.getInstance(twoLevels());
+        Cipher.getInstance(overloaded(1));
+        Cipher.getInstance(Other.fixed());
+        Cipher.getInstance(nothing());
+        Cipher.getInstance(varargs("x"));
+        Cipher.getInstance(chosen("x"));
+        Cipher.getInstance(fromLibrary());
+    }
+    String replaceable() { return "AES"; }
+    private static String twoLevels() { return fixed(); }
+    private static String fixed() { return "AES"; }
+    private static String overloaded(int i) { return "AES"; }
+    private static String overloaded(long i) { return "DES"; }
+    private static String nothing() { throw new IllegalStateException(); }
+    private static String varargs(String... names) { return "AES"; }
+    private static String chosen(int strength) { return "DES"; }
+    private static String chosen(String... hints) { return "AES"; }
+    private native String fromLibrary();
 }
 "#;
         let unknown: Vec<(String, Confidence, FindingKind)> = found(source)
@@ -2428,6 +3843,684 @@ class A {
             assert_eq!(name, "unknown");
             assert_eq!(confidence, Confidence::Medium);
         }
+    }
+
+    #[test]
+    fn a_name_is_read_up_to_each_limit_and_not_past_it() {
+        let method = |body: &str| {
+            format!(
+                "import javax.crypto.Cipher;\nclass A {{\n    void a(int k) throws Exception {{\n\
+                 {body}        Cipher.getInstance(name);\n    }}\n}}\n"
+            )
+        };
+        let either = |index: usize| {
+            if index.is_multiple_of(2) {
+                "AES"
+            } else {
+                "DES"
+            }
+        };
+
+        // The places a local is set in, its declaration among them.
+        let set = |first: &str, assignments: usize| {
+            let places: Vec<String> = (0..assignments)
+                .map(|place| {
+                    let name = either(place);
+                    format!("        if (k == {place}) {{ name = \"{name}\"; }}\n")
+                })
+                .collect();
+            method(&format!("        String name{first};\n{}", places.concat()))
+        };
+        let declared = " = \"AES\"";
+        assert_eq!(names_seen(&set("", MAX_DEFINITIONS)), ["AES", "DES"]);
+        assert_eq!(names_seen(&set("", MAX_DEFINITIONS + 1)), ["unknown"]);
+        assert_eq!(
+            names_seen(&set(declared, MAX_DEFINITIONS - 1)),
+            ["AES", "DES"]
+        );
+        assert_eq!(names_seen(&set(declared, MAX_DEFINITIONS)), ["unknown"]);
+
+        // The names from the argument to the value, each holding the next.
+        let chain = |names: usize| {
+            let links: Vec<String> = (1..names)
+                .map(|link| format!("        String link{link} = link{};\n", link - 1))
+                .collect();
+            method(&format!(
+                "        String link0 = \"AES\";\n{}        String name = link{};\n",
+                links.concat(),
+                names - 2
+            ))
+        };
+        assert_eq!(names_seen(&chain(MAX_VALUE_HOPS)), ["AES"]);
+        assert_eq!(names_seen(&chain(MAX_VALUE_HOPS + 1)), ["unknown"]);
+
+        // The expressions looked at: a `?:` over this many names is one
+        // fewer than twice as many, and each name it is reached through
+        // is one more.
+        let names = MAX_VALUE_NODES / 2;
+        let branches: Vec<String> = (0..names - 1)
+            .map(|branch| format!("k == {branch} ? \"{}\" : ", either(branch)))
+            .collect();
+        let branches = branches.concat();
+        let direct = method(&format!("        String name = {branches}\"AES\";\n"));
+        let through = method(&format!(
+            "        String first = {branches}\"AES\";\n        String name = first;\n"
+        ));
+        assert_eq!(names_seen(&direct), ["AES", "DES"]);
+        assert_eq!(names_seen(&through), ["unknown"]);
+    }
+
+    /// The name and confidence of each finding.
+    fn read(source: &str) -> Vec<(String, Confidence)> {
+        found(source)
+            .into_iter()
+            .map(|(name, confidence, _)| (name, confidence))
+            .collect()
+    }
+
+    fn default(name: &str) -> (String, Confidence) {
+        (name.to_owned(), Confidence::Default)
+    }
+
+    fn sure(name: &str) -> (String, Confidence) {
+        (name.to_owned(), Confidence::High)
+    }
+
+    fn unknown() -> (String, Confidence) {
+        ("unknown".to_owned(), Confidence::Medium)
+    }
+
+    #[test]
+    fn a_parameter_given_a_fallback_gives_it_as_a_default() {
+        let source = r#"import java.security.KeyPairGenerator;
+import javax.crypto.Cipher;
+class Store {
+    private static final String FALLBACK = "AES/CBC/NoPadding";
+    void init(String algorithm) throws Exception {
+        if (algorithm == null) algorithm = FALLBACK;
+        Cipher.getInstance(algorithm);
+    }
+    void chosen(String algorithm) throws Exception {
+        Cipher.getInstance(algorithm != null ? algorithm : "AES/GCM/NoPadding");
+    }
+    void replaced(String algorithm) throws Exception {
+        algorithm = "DES";
+        Cipher.getInstance(algorithm);
+    }
+    void plain(String algorithm) throws Exception {
+        Cipher.getInstance(algorithm);
+    }
+    void copied(String algorithm, boolean b) throws Exception {
+        String name = "RC4";
+        if (b) { name = algorithm; }
+        Cipher.getInstance(name);
+    }
+    void generator(String algorithm) throws Exception {
+        switch (algorithm) {
+            case "EC": break;
+            default: algorithm = "RSA"; break;
+        }
+        KeyPairGenerator g = KeyPairGenerator.getInstance(algorithm);
+        g.initialize(2048);
+    }
+}
+"#;
+        assert_eq!(
+            read(source),
+            [
+                default("AES-CBC-NoPadding"),
+                default("AES-GCM"),
+                sure("DES"),
+                unknown(),
+                default("RC4"),
+                default("RSA"),
+            ]
+        );
+        // A generator given another algorithm may not take the size.
+        let sizes: Vec<Option<u32>> = scan(source)
+            .findings
+            .iter()
+            .map(|finding| finding.parameters.key_size)
+            .collect();
+        assert_eq!(sizes.last(), Some(&None));
+    }
+
+    #[test]
+    fn a_field_holds_what_it_starts_with_and_what_the_file_assigns_it() {
+        let source = r#"import java.security.MessageDigest;
+import javax.crypto.Cipher;
+class Builder {
+    private String keyAlgorithm;
+    private String transformation;
+    private String digest = "SHA-256";
+    private final String fixed = "AES";
+    private String shadowed;
+    static String shared = "SHA-512";
+    String visible = "SHA-384";
+    private String grown = "MD5";
+    private String copied = "SHA-1";
+    Builder keyAlgorithm(String keyAlgorithm) { this.keyAlgorithm = keyAlgorithm; return this; }
+    void legacy() { keyAlgorithm = "PBEWithMD5AndDES"; }
+    void build() throws Exception {
+        if (keyAlgorithm == null) { keyAlgorithm = "PBEWithHmacSHA1AndAES_128"; }
+        if (transformation == null) { transformation = keyAlgorithm; }
+        Cipher.getInstance(transformation);
+        MessageDigest.getInstance(digest);
+        Cipher.getInstance(fixed);
+        Cipher.getInstance(this.fixed);
+        MessageDigest.getInstance(shadowed);
+        MessageDigest.getInstance(shared);
+        MessageDigest.getInstance(visible);
+        MessageDigest.getInstance(grown);
+        MessageDigest.getInstance(copied);
+        new Runnable() {
+            public void run() { try { Cipher.getInstance(this.fixed); } catch (Exception e) { } }
+        };
+    }
+    void set() { String shadowed = "MD5"; this.shadowed = "SHA-224"; }
+    void grow() { grown += "x"; }
+    void copy(Builder other) { other.copied = "MD2"; }
+}
+"#;
+        // A field can be set before the call by another method, so every
+        // value the file assigns it counts, in whatever order. One that
+        // code in another file can assign, or that the file assigns
+        // through another object, also holds what that code gives it.
+        assert_eq!(
+            read(source),
+            [
+                default("PBEWithMD5AndDES"),
+                default("PBEWithHmacSHA1AndAES_128"),
+                sure("SHA-256"),
+                sure("AES"),
+                sure("AES"),
+                sure("SHA-224"),
+                default("SHA-512"),
+                default("SHA-384"),
+                unknown(),
+                default("SHA-1"),
+                unknown(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_field_value_that_setting_up_always_replaces_is_left_out() {
+        let source = r#"import java.security.MessageDigest;
+class Hasher {
+    private String algorithm = "MD5";
+    Hasher() { algorithm = "SHA-256"; }
+    void a() throws Exception { MessageDigest.getInstance(algorithm); }
+}
+class Configured {
+    private String algorithm = "MD5";
+    Configured(String algorithm) { this.algorithm = algorithm; }
+    void a() throws Exception { MessageDigest.getInstance(algorithm); }
+}
+class Initialized {
+    private String algorithm = "MD5";
+    { algorithm = "SHA-512"; }
+    void a() throws Exception { MessageDigest.getInstance(algorithm); }
+}
+class Delegating {
+    private String algorithm = "MD5";
+    Delegating() { this("SHA-384"); }
+    Delegating(String algorithm) { this.algorithm = algorithm; }
+    void a() throws Exception { MessageDigest.getInstance(algorithm); }
+}
+class Checking {
+    private String algorithm = "MD5";
+    Checking(int size) { check(size); this("SHA-512/256"); }
+    Checking(String algorithm) { this.algorithm = algorithm; }
+    void a() throws Exception { MessageDigest.getInstance(algorithm); }
+}
+class Settings {
+    private static String algorithm = "MD5";
+    static { algorithm = "SHA-224"; }
+    static void a() throws Exception { MessageDigest.getInstance(algorithm); }
+}
+class Partly {
+    private String algorithm = "MD5";
+    Partly() { }
+    Partly(String algorithm) { this.algorithm = algorithm; }
+    void a() throws Exception { MessageDigest.getInstance(algorithm); }
+}
+class Early {
+    private String algorithm = "MD2";
+    Early(boolean b) { if (b) { return; } algorithm = "SHA-256"; }
+    void a() throws Exception { MessageDigest.getInstance(algorithm); }
+}
+class Shared {
+    private static String algorithm = "SHA-1";
+    Shared() { algorithm = "SHA-256"; }
+    static void a() throws Exception { MessageDigest.getInstance(algorithm); }
+}
+"#;
+        // A constructor that may return first, a `static` field set by a
+        // constructor, and a class made without the assignment all leave
+        // the first value seen.
+        assert_eq!(
+            read(source),
+            [
+                sure("SHA-256"),
+                unknown(),
+                sure("SHA-512"),
+                unknown(),
+                unknown(),
+                sure("SHA-224"),
+                default("MD5"),
+                sure("MD2"),
+                sure("SHA-256"),
+                sure("SHA-1"),
+                sure("SHA-256"),
+            ]
+        );
+    }
+
+    #[test]
+    fn setting_up_sees_a_field_value_until_an_assignment_before_it_replaces_it() {
+        let source = r#"import java.security.MessageDigest;
+class Copied {
+    private String algorithm = "MD2";
+    private String copy = algorithm;
+    Copied() { algorithm = "SHA-256"; }
+    void a() throws Exception { MessageDigest.getInstance(copy); }
+}
+class Blocked {
+    private String algorithm = "SHA-1";
+    { MessageDigest.getInstance(algorithm); }
+    Blocked() { algorithm = "SHA-384"; }
+}
+class ReadFirst {
+    private String algorithm = "MD5";
+    ReadFirst(String given) throws Exception {
+        MessageDigest.getInstance(algorithm);
+        algorithm = given;
+    }
+}
+class ReadAfter {
+    private String algorithm = "MD5";
+    ReadAfter() throws Exception {
+        algorithm = "SHA-256";
+        MessageDigest.getInstance(algorithm);
+    }
+}
+class ReadAfterDelegating {
+    private String algorithm = "MD5";
+    ReadAfterDelegating(int size) throws Exception {
+        check(size);
+        this(null);
+        MessageDigest.getInstance(algorithm);
+    }
+    ReadAfterDelegating(Object given) { algorithm = "SHA-384"; }
+}
+class Statics {
+    private static String algorithm = "MD5";
+    static { MessageDigest.getInstance(algorithm); }
+    static { algorithm = "SHA-224"; }
+    static { MessageDigest.getInstance(algorithm); }
+}
+class Later {
+    private String algorithm = "MD2";
+    private final Runnable digest = () -> MessageDigest.getInstance(algorithm);
+    Later() { algorithm = "SHA-512"; }
+}
+"#;
+        // A field's values are not ordered, so every name the file assigns
+        // it is among them wherever it is read. A lambda runs when it is
+        // called, once setting up is done.
+        assert_eq!(
+            read(source),
+            [
+                sure("MD2"),
+                sure("SHA-256"),
+                sure("SHA-1"),
+                sure("SHA-384"),
+                default("MD5"),
+                sure("SHA-256"),
+                sure("SHA-384"),
+                sure("MD5"),
+                sure("SHA-224"),
+                sure("SHA-224"),
+                sure("SHA-512"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_field_value_that_setting_up_only_changes_or_keeps_stays() {
+        let source = r#"import java.security.MessageDigest;
+class Trimmed {
+    private String algorithm = "SHA-1";
+    Trimmed() { algorithm = algorithm.trim(); }
+    void a() throws Exception { MessageDigest.getInstance(algorithm); }
+}
+class Kept {
+    private String algorithm = "MD5";
+    Kept(String given) { algorithm = given != null ? given : algorithm; }
+    void a() throws Exception { MessageDigest.getInstance(algorithm); }
+}
+class KeptThroughThis {
+    private String algorithm = "MD2";
+    KeptThroughThis(String algorithm) { this.algorithm = algorithm != null ? algorithm : this.algorithm; }
+    void a() throws Exception { MessageDigest.getInstance(algorithm); }
+}
+class Swapped {
+    private String one = "SHA-256";
+    private String two = "SHA-512";
+    void swap() { String held = one; one = two; two = held; }
+    void a() throws Exception { MessageDigest.getInstance(one); }
+}
+"#;
+        // A field that keeps its own value reads itself once, and the
+        // second time gives nothing new.
+        assert_eq!(
+            read(source),
+            [
+                default("SHA-1"),
+                default("MD5"),
+                default("MD2"),
+                sure("SHA-256"),
+                sure("SHA-512"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_static_field_assigned_through_its_class_name_holds_that_value() {
+        let source = r#"import java.security.MessageDigest;
+class Config {
+    private static String algorithm = "SHA-256";
+    private static String other = "SHA-384";
+    static void legacy() { Config.algorithm = "MD5"; }
+    static { Config.other = "SHA-512"; }
+    void a(Config config) throws Exception {
+        MessageDigest.getInstance(algorithm);
+        MessageDigest.getInstance(Config.algorithm);
+        MessageDigest.getInstance(other);
+    }
+}
+class Holder {
+    private String held = "SHA-224";
+    void copy(Holder from, Holder to) { to.held = from.held; }
+    void a() throws Exception { MessageDigest.getInstance(held); }
+}
+"#;
+        // A `static` block that assigns through the class name replaces
+        // what the field is declared with; another object's field gives a
+        // value not shown.
+        assert_eq!(
+            read(source),
+            [
+                sure("SHA-256"),
+                sure("MD5"),
+                sure("SHA-256"),
+                sure("MD5"),
+                sure("SHA-512"),
+                default("SHA-224"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_variable_with_no_value_here_makes_the_names_beside_it_defaults() {
+        let source = r#"import java.security.MessageDigest;
+import java.util.List;
+import java.util.function.Consumer;
+class A {
+    void looped(List<String> names, boolean b) throws Exception {
+        for (String name : names) { MessageDigest.getInstance(b ? "MD2" : name); }
+    }
+    Consumer<String> given(boolean b) {
+        return name -> { try { MessageDigest.getInstance(b ? "MD5" : name); } catch (Exception e) { } };
+    }
+}
+"#;
+        // A loop variable and a lambda's parameter hold what the file
+        // does not show.
+        assert_eq!(read(source), [default("MD2"), default("MD5")]);
+    }
+
+    #[test]
+    fn a_field_copied_from_another_object_is_replaced_and_one_read_through_its_type_is_kept() {
+        let source = r#"import java.security.MessageDigest;
+class Options { String algorithm; }
+class FromOptions {
+    private String algorithm = "MD5";
+    FromOptions(Options options) { this.algorithm = options.algorithm; }
+    void a() throws Exception { MessageDigest.getInstance(algorithm); }
+}
+class Copy {
+    private String algorithm = "MD2";
+    Copy(Copy other) { this.algorithm = other.algorithm; }
+    Copy() { this.algorithm = "SHA-256"; }
+    void a() throws Exception { MessageDigest.getInstance(algorithm); }
+}
+class Config {
+    private static String algorithm = "SHA-1";
+    private static String other = "SHA-224";
+    static { Config.algorithm = algorithm.trim(); }
+    static { other = Config.other.trim(); }
+    static void a() throws Exception {
+        MessageDigest.getInstance(algorithm);
+        MessageDigest.getInstance(other);
+    }
+}
+"#;
+        // Another object is set up already, so once every constructor
+        // replaces the value it was declared with, that object does not
+        // hold it either.
+        assert_eq!(
+            read(source),
+            [
+                unknown(),
+                default("SHA-256"),
+                default("SHA-1"),
+                default("SHA-224")
+            ]
+        );
+    }
+
+    #[test]
+    fn a_local_read_in_its_own_assignment_holds_what_it_held_before() {
+        let source = r#"import java.security.MessageDigest;
+import javax.crypto.Cipher;
+class A {
+    void kept(boolean b) throws Exception {
+        String name = "MD5";
+        name = b ? "SHA-256" : name;
+        MessageDigest.getInstance(name);
+    }
+    void fallback(String given, boolean b) throws Exception {
+        String name = "MD2";
+        if (b) { name = given != null ? given : name; MessageDigest.getInstance(name); }
+    }
+    void loop(boolean b) throws Exception {
+        String name = "AES";
+        for (int i = 0; i < 2; i++) {
+            Cipher.getInstance(b ? "RC4" : name);
+            name = "DES";
+        }
+    }
+}
+"#;
+        // A local assigned again after the read may hold that name too, so
+        // the argument is not known, though one side of it is.
+        assert_eq!(
+            read(source),
+            [sure("SHA-256"), sure("MD5"), default("MD2"), unknown()]
+        );
+    }
+
+    #[test]
+    fn an_assignment_replaces_every_earlier_value_for_a_read_after_it_in_its_block() {
+        let source = r#"import java.security.MessageDigest;
+class A {
+    void inside(boolean b) throws Exception {
+        String name = "MD2";
+        if (b) { name = "SHA-224"; MessageDigest.getInstance(name); }
+    }
+    void tried() {
+        String name = "SHA-1";
+        try { name = "SHA-256"; MessageDigest.getInstance(name); } catch (Exception e) { }
+    }
+    void afterTheTry() {
+        String name = "SHA-1";
+        try { name = "SHA-256"; } catch (RuntimeException e) { }
+        try { MessageDigest.getInstance(name); } catch (Exception e) { }
+    }
+    void nested() {
+        String name = "MD5";
+        try {
+            try { name = "SHA-512"; } catch (RuntimeException e) { }
+            MessageDigest.getInstance(name);
+        } catch (Exception e) { }
+    }
+    void parameter(String name) {
+        try { name = "SHA-384"; MessageDigest.getInstance(name); } catch (Exception e) { }
+    }
+}
+"#;
+        // After a `try` that holds the assignment, a `catch` may have run
+        // in its place, so the earlier value is still there.
+        assert_eq!(
+            read(source),
+            [
+                sure("SHA-224"),
+                sure("SHA-256"),
+                sure("SHA-1"),
+                sure("SHA-256"),
+                sure("MD5"),
+                sure("SHA-512"),
+                sure("SHA-384"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_static_field_read_through_its_class_name_is_read_as_by_its_name() {
+        let source = r#"import java.security.MessageDigest;
+class Config {
+    static String ALGORITHM = "SHA-1";
+    private static String hidden = "SHA-256";
+    String perObject = "SHA-384";
+    void a(Config other) throws Exception {
+        MessageDigest.getInstance(ALGORITHM);
+        MessageDigest.getInstance(Config.ALGORITHM);
+        MessageDigest.getInstance(Config.hidden);
+        MessageDigest.getInstance(other.perObject);
+    }
+}
+"#;
+        assert_eq!(
+            read(source),
+            [
+                default("SHA-1"),
+                default("SHA-1"),
+                sure("SHA-256"),
+                unknown(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_name_beside_a_value_not_known_here_is_a_default() {
+        let source = r#"import javax.crypto.Cipher;
+class A {
+    void property() throws Exception {
+        String name = System.getProperty("cipher");
+        if (name == null) { name = "AES"; }
+        Cipher.getInstance(name);
+        Cipher.getInstance(System.getProperty("other"));
+    }
+    void conditional(boolean b) throws Exception {
+        Cipher.getInstance(b ? "DES" : System.getProperty("other"));
+    }
+    void caught() throws Exception {
+        String name = "DES";
+        try { name = pick(); name = "AES"; } catch (RuntimeException e) { }
+        Cipher.getInstance(name);
+    }
+    void jumped(boolean b) throws Exception {
+        String name = "AES";
+        for (int i = 0; i < 2; i++) {
+            name = pick();
+            if (b) break;
+            name = "RC4";
+        }
+        Cipher.getInstance(name);
+    }
+    private static String pick() { return System.getProperty("cipher"); }
+}
+"#;
+        // Inside the `try`, and with a `break` between, a later
+        // assignment does not replace the earlier value.
+        assert_eq!(
+            read(source),
+            [
+                default("AES"),
+                unknown(),
+                default("DES"),
+                default("DES"),
+                default("AES"),
+                default("AES"),
+                default("RC4"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_size_in_a_field_or_a_parameter_is_read_when_it_is_the_only_one() {
+        let source = r#"import java.security.KeyPairGenerator;
+class A {
+    private int fixed = 1024;
+    private int counted = 2048;
+    void grow() { this.counted++; }
+    void fields() throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("RSA");
+        g.initialize(fixed);
+        KeyPairGenerator h = KeyPairGenerator.getInstance("DSA");
+        h.initialize(counted);
+    }
+    void parameter(int bits) throws Exception {
+        if (bits == 0) bits = 3072;
+        KeyPairGenerator g = KeyPairGenerator.getInstance("RSA");
+        g.initialize(bits);
+    }
+}
+"#;
+        let sizes: Vec<(String, Option<u32>)> = scan(source)
+            .findings
+            .iter()
+            .map(|finding| (finding.variant_name(), finding.parameters.key_size))
+            .collect();
+        assert_eq!(
+            sizes,
+            [
+                ("RSA-1024".to_owned(), Some(1024)),
+                ("DSA".to_owned(), None),
+                ("RSA".to_owned(), None),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_generator_whose_name_has_several_values_takes_no_size() {
+        let source = r#"import java.security.KeyPairGenerator;
+class A {
+    void a(boolean b) throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance(b ? "RSA" : "DSA");
+        g.initialize(2048);
+    }
+}
+"#;
+        let scan = scan(source);
+        let sizes: Vec<(String, Option<u32>)> = scan
+            .findings
+            .iter()
+            .map(|finding| (finding.variant_name(), finding.parameters.key_size))
+            .collect();
+        assert_eq!(sizes, [("RSA".to_owned(), None), ("DSA".to_owned(), None)]);
     }
 
     #[test]
@@ -2493,7 +4586,8 @@ class A {
     }
 }
 "#;
-        assert_eq!(names_seen(source), ["unknown", "AES"]);
+        // The local of the first group is what the second assigns.
+        assert_eq!(names_seen(source), ["RC4", "AES"]);
     }
 
     #[test]
@@ -2554,14 +4648,92 @@ class A {
     }
 }
 "#;
-        assert_eq!(names_seen(source), ["RSA", "RSA"]);
+        assert_eq!(names_seen(source), ["RSA", "RSA-2048"]);
 
         let source = r#"import javax.crypto.Cipher;
 class A {
     void a() throws Exception { String alg = "AES"; (alg) = "DES"; Cipher.getInstance(alg); }
 }
 "#;
+        assert_eq!(names_seen(source), ["DES"]);
+    }
+
+    #[test]
+    fn a_variable_named_in_code_that_does_not_parse_has_no_known_value() {
+        let source = r#"import javax.crypto.Cipher;
+class A {
+    void a() throws Exception { String alg = "AES"; (alg, other) = "DES"; Cipher.getInstance(alg); }
+}
+"#;
+        let scan = scan(source);
+        assert!(scan.syntax_errors);
         assert_eq!(names_seen(source), ["unknown"]);
+    }
+
+    #[test]
+    fn a_file_that_takes_too_long_to_parse_is_an_error() {
+        let source = format!(
+            "class A {{ void a() {{ {} }} }}",
+            "switch (b) { case C -> { d(); } } ".repeat(100)
+        );
+        let mut parser = Parser::new();
+        parser
+            .set_language(&Language::new(tree_sitter_java_orchard::LANGUAGE))
+            .unwrap();
+
+        let late = parse(&mut parser, source.as_bytes(), Duration::ZERO);
+        assert!(matches!(late, Err(ScanError::TooSlow)), "{late:?}");
+        assert_eq!(
+            late.unwrap_err().to_string(),
+            "parsing it as Java takes more than 10 seconds"
+        );
+
+        parser.reset();
+        let tree = parse(&mut parser, source.as_bytes(), MAX_PARSE_TIME).unwrap();
+        assert!(!tree.root_node().has_error());
+    }
+
+    #[test]
+    fn newer_syntax_and_annotations_on_types_parse() {
+        for source in [
+            r#"import module java.sql;
+import javax.crypto.Cipher;
+class A {
+    void a() throws Exception { Cipher.getInstance("DES"); }
+}
+"#,
+            // The module is not a class named `Cipher` that hides the JDK's.
+            r#"import module org.harborline.Cipher;
+import javax.crypto.*;
+class A {
+    void a() throws Exception { Cipher.getInstance("DES"); }
+}
+"#,
+            // Statements before `super()`.
+            r#"import javax.crypto.Cipher;
+class A extends B {
+    A(int size) throws Exception { Cipher.getInstance("DES"); super(size); }
+}
+"#,
+            r#"import javax.crypto.Cipher;
+class A {
+    void a(String @Nullable ... names) throws Exception { Cipher.getInstance("DES"); }
+}
+"#,
+            r#"import javax.crypto.Cipher;
+class A {
+    void a(Object o) throws Exception {
+        switch (o) {
+            case @SuppressWarnings("unused") String s -> Cipher.getInstance("DES");
+            case null, default -> {}
+        }
+    }
+}
+"#,
+        ] {
+            assert!(!scan(source).syntax_errors, "{source}");
+            assert_eq!(names_seen(source), ["DES"], "{source}");
+        }
     }
 
     #[test]
@@ -3319,7 +5491,11 @@ class A {
         let source = "import org.example.Curves;\n\
                       class A { Object a() { return Curves.byName(\"P-256\"); } }\n";
         let scan = analyzer
-            .scan(Path::new("Sample.java"), source.as_bytes())
+            .scan(
+                Path::new("Sample.java"),
+                source.as_bytes(),
+                &ClassFiles::default(),
+            )
             .unwrap();
 
         let [finding] = scan.findings.as_slice() else {
@@ -3332,7 +5508,11 @@ class A {
         // A name that fixes its curve keeps it.
         let fixed = Analyzer::with_tables(&rules.replace("\"EC\"", "\"Ed25519\""), crate::NAMES)
             .unwrap()
-            .scan(Path::new("Sample.java"), source.as_bytes())
+            .scan(
+                Path::new("Sample.java"),
+                source.as_bytes(),
+                &ClassFiles::default(),
+            )
             .unwrap();
         let names: Vec<String> = fixed.findings.iter().map(Finding::variant_name).collect();
         assert_eq!(names, ["EdDSA-Ed25519"]);
@@ -3404,7 +5584,8 @@ class A {
         let error = Analyzer::with_tables(rules, crate::NAMES).unwrap_err();
         assert_eq!(
             error.to_string(),
-            "rule `test/made-up`: algorithm `Blowfish` is not in the name table"
+            "rule `test/made-up`: algorithm `Blowfish` is not in the name table; \
+             a name with no family goes in `unrated`"
         );
 
         let scheme = r#"
@@ -3449,6 +5630,32 @@ class A {
             error.to_string(),
             "rule `test/made-up`: algorithm `Blowfish` is not in the name table"
         );
+    }
+
+    #[test]
+    fn an_unrated_algorithm_must_not_be_in_the_name_table() {
+        let rules = r#"
+            [[new]]
+            id = "test/made-up"
+            classes = ["org.example.Thing"]
+            unrated = "SHA-256"
+        "#;
+        let error = Analyzer::with_tables(rules, crate::NAMES).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "rule `test/made-up`: the name table reads `SHA-256`, so it is not `unrated`"
+        );
+        // A name the table reads through a pattern counts too, and so does
+        // one it reads only as a signature.
+        for known in ["HMACSHA256", "SHA256WITHRSA"] {
+            let named = rules.replace("SHA-256", known);
+            assert!(
+                Analyzer::with_tables(&named, crate::NAMES).is_err(),
+                "{known}"
+            );
+        }
+        let lacking = rules.replace("SHA-256", "WHIRLPOOL");
+        assert!(Analyzer::with_tables(&lacking, crate::NAMES).is_ok());
     }
 
     /// The imports of BouncyCastle's lightweight API that the tests use.
@@ -3613,7 +5820,11 @@ class A {
                       new Pair(new Engine());\n\
                       } }\n";
         let names: Vec<String> = analyzer
-            .scan(Path::new("Sample.java"), source.as_bytes())
+            .scan(
+                Path::new("Sample.java"),
+                source.as_bytes(),
+                &ClassFiles::default(),
+            )
             .unwrap()
             .findings
             .iter()
@@ -3681,7 +5892,11 @@ class A {
         let source = "import org.example.*;\n\
                       class A { void a() { new Tagger(new Cut()); } }\n";
         let names: Vec<String> = analyzer
-            .scan(Path::new("Sample.java"), source.as_bytes())
+            .scan(
+                Path::new("Sample.java"),
+                source.as_bytes(),
+                &ClassFiles::default(),
+            )
             .unwrap()
             .findings
             .iter()
@@ -3703,6 +5918,153 @@ class A {
         let source =
             format!("{BC}class A {{ void a() {{ new SM2Signer(new SHA256Digest()); }} }}\n");
         assert_eq!(seen(&source), [named("SM2", 7), named("SHA-256", 7)]);
+    }
+
+    #[test]
+    fn a_class_with_an_unrated_algorithm_reads_as_its_jca_name_does() {
+        let source = format!(
+            "{BC}import java.security.MessageDigest;
+class A {{ void a() throws Exception {{
+    new RIPEMD160Digest();
+    MessageDigest.getInstance(\"ripemd160\");
+}} }}
+"
+        );
+        let scan = scan(&source);
+        let [class, jca] = scan.findings.as_slice() else {
+            panic!("expected two findings, got {:?}", scan.findings);
+        };
+        assert_eq!(class.rule_id.as_str(), "java/bc/ripemd160-digest");
+        assert_eq!(
+            class.algorithm,
+            Some(Algorithm::Other("RIPEMD160".to_owned()))
+        );
+        assert_eq!(class.algorithm, jca.algorithm);
+        assert_eq!(class.parameters, jca.parameters);
+        assert_eq!(class.variant_name(), "RIPEMD160");
+        assert_eq!(class.resolved_primitive(), jca.resolved_primitive());
+        assert_eq!(class.primitive, Some(Primitive::Hash));
+        assert_eq!(class.functions, BTreeSet::from([Function::Digest]));
+        assert_eq!(class.symbol.as_deref(), Some("new RIPEMD160Digest"));
+        assert_eq!(class.confidence, Confidence::High);
+    }
+
+    #[test]
+    fn an_unrated_digest_built_inline_is_reported_beside_what_takes_it() {
+        // The class that takes it stays as it is when the digest cannot
+        // be read: it has no digest, and the same name and verdict.
+        let source = format!(
+            "{BC}class A {{ void a(Digest held) {{
+    new HMac(new RIPEMD160Digest());
+    new HMac(held);
+    new RSADigestSigner(new RIPEMD160Digest());
+    new RSADigestSigner(held);
+    new PSSSigner(new RSAEngine(), new RIPEMD160Digest(), 20);
+    new OAEPEncoding(new RSAEngine(), new SHA256Digest(), new RIPEMD160Digest(), null);
+}} }}
+"
+        );
+        assert_eq!(
+            seen(&source),
+            [
+                named("HMAC", 8),
+                named("RIPEMD160", 8),
+                named("HMAC", 9),
+                named("RSA", 10),
+                named("RIPEMD160", 10),
+                named("RSA", 11),
+                named("RSA-PSS", 12),
+                named("RIPEMD160", 12),
+                // A part folds in and changes nothing, whatever it is.
+                named("RSA-OAEP", 13),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_constructor_rule_reads_a_name_from_its_argument() {
+        let source = r#"import java.security.PrivateKey;
+import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
+class A {
+    static final String NAME = "SHA256withECDSA";
+    void a(PrivateKey key) throws Exception {
+        new JcaContentSignerBuilder("SHA256WithRSAEncryption").build(key);
+        new JcaContentSignerBuilder(NAME).setProvider("BC").build(key);
+        new JcaContentSignerBuilder("SHA256withRSAandMGF1");
+        new JcaContentSignerBuilder(key.getAlgorithm());
+    }
+}
+"#;
+        // The constant a constructor reads is not reported on its own.
+        assert_eq!(
+            seen(source),
+            [
+                named("SHA256withRSA", 6),
+                named("SHA256withECDSA", 7),
+                named("SHA256withRSA-PSS", 8),
+                named("unknown", 9),
+            ]
+        );
+        let scan = scan(source);
+        let first = &scan.findings[0];
+        assert_eq!(first.rule_id.as_str(), "java/bc/jca-content-signer-builder");
+        assert_eq!(first.kind, FindingKind::SourceCall);
+        assert_eq!(first.symbol.as_deref(), Some("new JcaContentSignerBuilder"));
+        assert_eq!(first.primitive, Some(Primitive::Signature));
+        assert_eq!(first.functions, BTreeSet::from([Function::Sign]));
+        assert_eq!(first.confidence, Confidence::High);
+        assert_eq!(scan.findings[3].confidence, Confidence::Medium);
+    }
+
+    #[test]
+    fn a_secret_key_factory_reads_a_plain_name() {
+        let source = r#"import javax.crypto.SecretKeyFactory;
+class A {
+    void a(String name) throws Exception {
+        SecretKeyFactory.getInstance("DES");
+        SecretKeyFactory.getInstance("DESede", "SunJCE");
+        SecretKeyFactory.getInstance("PBEWithMD5AndDES");
+        SecretKeyFactory.getInstance("PBEWithHmacSHA256AndAES_256");
+        SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
+        SecretKeyFactory.getInstance(name);
+    }
+}
+"#;
+        assert_eq!(
+            seen(source),
+            [
+                named("DES", 4),
+                named("3DES", 5),
+                named("PBEWithMD5AndDES", 6),
+                named("PBEWithHmacSHA256AndAES_256", 7),
+                // The name table has no entry for PBKDF2 on its own.
+                named("PBKDF2WITHHMACSHA256", 8),
+                named("unknown", 9),
+            ]
+        );
+        let scan = scan(source);
+        assert_eq!(
+            scan.findings[0].symbol.as_deref(),
+            Some("SecretKeyFactory.getInstance")
+        );
+        assert_eq!(
+            scan.findings[0].rule_id.as_str(),
+            "java/jca/secret-key-factory"
+        );
+    }
+
+    #[test]
+    fn a_nist_curve_lookup_reads_the_curve_by_its_nist_name() {
+        let source = r#"import org.bouncycastle.asn1.nist.NISTNamedCurves;
+class A {
+    void a(String name) {
+        NISTNamedCurves.getByName("P-256");
+        NISTNamedCurves.getByName(name);
+        NISTNamedCurves.getName(null);
+    }
+}
+"#;
+        assert_eq!(seen(source), [named("EC-secp256r1", 4), named("EC", 5)]);
     }
 
     #[test]
@@ -3833,7 +6195,11 @@ class A {
         let source = "import org.example.Cut;\n\
                       class A { void a() { new Cut(); new Cut(384); } }\n";
         let names: Vec<String> = analyzer
-            .scan(Path::new("Sample.java"), source.as_bytes())
+            .scan(
+                Path::new("Sample.java"),
+                source.as_bytes(),
+                &ClassFiles::default(),
+            )
             .unwrap()
             .findings
             .iter()
@@ -3905,6 +6271,43 @@ class A { Object a(SecureRandom random) { return new MLKEMGenerator(random); } }
     }
 
     #[test]
+    fn streamlined_ntru_prime_has_one_name_and_no_verdict_by_class_or_by_jca_name() {
+        let source = "import java.security.KeyPairGenerator;
+import java.security.SecureRandom;
+import org.bouncycastle.pqc.crypto.ntruprime.*;
+class A { void a(SecureRandom random, SNTRUPrimePrivateKeyParameters key) throws Exception {
+    new SNTRUPrimeKeyPairGenerator();
+    new SNTRUPrimeKEMGenerator(random);
+    new SNTRUPrimeKEMExtractor(key);
+    KeyPairGenerator.getInstance(\"SNTRUPrime\", \"BCPQC\");
+} }
+";
+        let scan = scan(source);
+        let [pair, generator, extractor, jca] = scan.findings.as_slice() else {
+            panic!("expected four findings, got {:?}", scan.findings);
+        };
+        // No family in the name table, so no verdict, by class or by name.
+        let unrated = Some(Algorithm::Other("SNTRUPRIME".to_owned()));
+        for finding in [pair, generator, extractor, jca] {
+            assert_eq!(finding.algorithm, unrated);
+            assert_eq!(finding.confidence, Confidence::High);
+        }
+        assert_eq!(
+            pair.rule_id.as_str(),
+            "java/bc/sntruprime-key-pair-generator"
+        );
+        assert_eq!(pair.functions, BTreeSet::from([Function::Keygen]));
+        assert_eq!(generator.functions, BTreeSet::from([Function::Encapsulate]));
+        assert_eq!(extractor.functions, BTreeSet::from([Function::Decapsulate]));
+        // The classes say what the algorithm is for. The name alone does
+        // not, so a report keeps a key made by name apart from the classes.
+        for class in [pair, generator, extractor] {
+            assert_eq!(class.primitive, Some(Primitive::Kem));
+        }
+        assert_eq!(jca.primitive, None);
+    }
+
+    #[test]
     fn a_factory_matches_only_by_its_own_name_on_a_class_a_rule_constructs() {
         let source = format!(
             "{BC}import javax.crypto.Cipher;
@@ -3918,5 +6321,604 @@ class A {{ void a() throws Exception {{
 "
         );
         assert_eq!(seen(&source), [named("AES", 12), named("DES", 13)]);
+    }
+
+    #[test]
+    fn an_ssl_context_selects_a_protocol() {
+        let source = r#"import javax.net.ssl.SSLContext;
+import javax.crypto.Cipher;
+class A {
+    private static final String OLD = "TLSv1.1";
+    private String version = "TLSv1.2";
+    void setVersion(String version) { this.version = version; }
+    void a(String given, boolean old) throws Exception {
+        SSLContext.getInstance("TLS");
+        SSLContext.getInstance("tlsv1", "BCJSSE");
+        SSLContext.getInstance(OLD);
+        SSLContext.getInstance(old ? "TLSv1" : "TLSv1.3");
+        SSLContext.getInstance(old ? "TLS" : "Default");
+        SSLContext.getInstance(version);
+        SSLContext.getInstance(given);
+        SSLContext.getInstance();
+        SSLContext.getDefault();
+        Cipher.getInstance("TLS");
+    }
+}
+"#;
+        let seen: Vec<(String, Confidence, FindingKind)> = found(source);
+        let context = |name: &str, confidence| (name.to_owned(), confidence, FindingKind::Protocol);
+        assert_eq!(
+            seen,
+            [
+                context("TLS", Confidence::High),
+                context("TLS 1.0", Confidence::High),
+                context("TLS 1.1", Confidence::High),
+                context("TLS 1.0", Confidence::High),
+                context("TLS 1.3", Confidence::High),
+                // `Default` is for TLS, so both names are one protocol.
+                context("TLS", Confidence::High),
+                context("TLS 1.2", Confidence::Default),
+                context("unknown protocol", Confidence::Medium),
+                context("unknown protocol", Confidence::Medium),
+                // The name means a protocol only where one is asked for.
+                ("TLS".to_owned(), Confidence::High, FindingKind::SourceCall),
+            ]
+        );
+        let first = &scan(source).findings[0];
+        assert_eq!(first.algorithm, None);
+        assert_eq!(first.protocol, Some(Protocol::Tls));
+        assert_eq!(first.symbol.as_deref(), Some("SSLContext.getInstance"));
+        assert_eq!(
+            first.snippet.as_deref(),
+            Some("SSLContext.getInstance(\"TLS\")")
+        );
+    }
+
+    /// Each key built from bytes: its name, how sure it is, and its size
+    /// in bits.
+    fn keys(source: &str) -> Vec<(String, Confidence, Option<u32>)> {
+        scan(source)
+            .findings
+            .iter()
+            .filter(|finding| finding.kind == FindingKind::KeyMaterial)
+            .map(|finding| {
+                (
+                    finding.variant_name(),
+                    finding.confidence,
+                    finding.material_bits,
+                )
+            })
+            .collect()
+    }
+
+    fn key(name: &str, bits: Option<u32>) -> (String, Confidence, Option<u32>) {
+        (name.to_owned(), Confidence::High, bits)
+    }
+
+    #[test]
+    fn a_key_built_from_bytes_is_key_material_named_by_its_last_argument() {
+        let source = r#"import javax.crypto.Cipher;
+import javax.crypto.spec.SecretKeySpec;
+class A {
+    static final String MAC = "HmacSHA256";
+    void a(byte[] bytes, String name, boolean b) throws Exception {
+        new SecretKeySpec(bytes, "AES");
+        new SecretKeySpec(bytes, 0, 16, "DESede");
+        new SecretKeySpec(bytes, MAC);
+        new SecretKeySpec(bytes, name);
+        new SecretKeySpec(bytes, b ? "AES" : "ChaCha20");
+        new SecretKeySpec(bytes, name == null ? "RC4" : name);
+        new SecretKeySpec(bytes, "AES/GCM/NoPadding");
+        Cipher.getInstance("AES");
+    }
+}
+"#;
+        assert_eq!(
+            found(source),
+            [
+                (
+                    "HMAC-SHA256".to_owned(),
+                    Confidence::Low,
+                    FindingKind::NameConstant
+                ),
+                ("AES".to_owned(), Confidence::High, FindingKind::KeyMaterial),
+                (
+                    "3DES".to_owned(),
+                    Confidence::High,
+                    FindingKind::KeyMaterial
+                ),
+                (
+                    "HMAC-SHA256".to_owned(),
+                    Confidence::High,
+                    FindingKind::KeyMaterial
+                ),
+                (
+                    "unknown".to_owned(),
+                    Confidence::Medium,
+                    FindingKind::KeyMaterial
+                ),
+                ("AES".to_owned(), Confidence::High, FindingKind::KeyMaterial),
+                (
+                    "ChaCha20".to_owned(),
+                    Confidence::High,
+                    FindingKind::KeyMaterial
+                ),
+                (
+                    "RC4".to_owned(),
+                    Confidence::Default,
+                    FindingKind::KeyMaterial
+                ),
+                // A transformation names the key by its first part.
+                ("AES".to_owned(), Confidence::High, FindingKind::KeyMaterial),
+                ("AES".to_owned(), Confidence::High, FindingKind::SourceCall),
+            ]
+        );
+        let scan = scan(source);
+        assert_eq!(
+            scan.findings[3].symbol.as_deref(),
+            Some("new SecretKeySpec")
+        );
+        assert_eq!(
+            scan.findings[3].rule_id.as_str(),
+            "java/jca/secret-key-spec"
+        );
+    }
+
+    #[test]
+    fn a_constant_only_a_key_reads_is_still_reported() {
+        let source = r#"import javax.crypto.Cipher;
+import javax.crypto.spec.SecretKeySpec;
+class A {
+    public static final String SHARED = "AES/GCM/NoPadding";
+    static final String BOTH = "DES";
+    void a(byte[] bytes) throws Exception {
+        new SecretKeySpec(bytes, SHARED);
+        new SecretKeySpec(bytes, BOTH);
+        Cipher.getInstance(BOTH);
+    }
+}
+"#;
+        // A call in another file may use `SHARED`, with its mode. `BOTH`
+        // is read by a call here, so it is not reported again.
+        assert_eq!(
+            found(source),
+            [
+                (
+                    "AES-GCM".to_owned(),
+                    Confidence::Low,
+                    FindingKind::NameConstant
+                ),
+                ("AES".to_owned(), Confidence::High, FindingKind::KeyMaterial),
+                ("DES".to_owned(), Confidence::High, FindingKind::KeyMaterial),
+                ("DES".to_owned(), Confidence::High, FindingKind::SourceCall),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_source_text_holds_the_constant_or_the_call_and_nothing_beside_it() {
+        let source = r#"import org.bouncycastle.crypto.engines.AESEngine;
+class A {
+    private static final String
+        DIGEST = "MD5", PASSWORD = "s3cret", OTHER = "SHA-224";
+    static final String PLAIN = "SHA-384" /* s3cret */ ;
+    Object a() { return new AESEngine() { String note = "s3cret"; }; }
+}
+"#;
+        assert_eq!(
+            snippets(source),
+            [
+                "private static final String DIGEST = \"MD5\";",
+                "private static final String OTHER = \"SHA-224\";",
+                "static final String PLAIN = \"SHA-384\";",
+                "new AESEngine()",
+            ]
+        );
+    }
+
+    /// The source text of each finding, in the order of the file.
+    fn snippets(source: &str) -> Vec<String> {
+        scan(source)
+            .findings
+            .into_iter()
+            .filter_map(|finding| finding.snippet)
+            .collect()
+    }
+
+    #[test]
+    fn the_source_text_keeps_the_literals_the_call_itself_takes() {
+        let source = r#"import javax.crypto.Cipher;
+class A {
+    void a(boolean old, String bits) throws Exception {
+        Cipher.getInstance("AES", "BC");
+        Cipher.getInstance(("DES"));
+        Cipher.getInstance((String) "DES");
+        Cipher.getInstance(old ? "RC4" : (bits == null ? "AES" : "DES"));
+        Cipher.getInstance("AES_" + bits + "/GCM/NoPadding");
+        Cipher.getInstance("""
+            s3cret""");
+    }
+}
+"#;
+        assert_eq!(
+            snippets(source),
+            [
+                "Cipher.getInstance(\"AES\", \"BC\")",
+                "Cipher.getInstance((\"DES\"))",
+                "Cipher.getInstance((String) \"DES\")",
+                "Cipher.getInstance(old ? \"RC4\" : (bits == null ? \"AES\" : \"DES\"))",
+                "Cipher.getInstance(old ? \"RC4\" : (bits == null ? \"AES\" : \"DES\"))",
+                "Cipher.getInstance(old ? \"RC4\" : (bits == null ? \"AES\" : \"DES\"))",
+                "Cipher.getInstance(\"AES_\" + bits + \"/GCM/NoPadding\")",
+                "Cipher.getInstance(\"\"\" s3cret\"\"\")",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_source_text_keeps_the_names_a_switch_or_an_assignment_gives() {
+        // No name is read here, so a reader has to look at the code.
+        let source = r#"import javax.crypto.Cipher;
+class A {
+    void a(String kind, String name) throws Exception {
+        Cipher.getInstance(name = "AES");
+        Cipher.getInstance(switch (kind) { case "s3cret" -> "AES"; default -> "DES"; });
+        Cipher.getInstance(switch (load("s3cret")) {
+            case "s3cret": yield "AES";
+            default: { log("s3cret"); yield "DES"; }
+        });
+        Cipher.getInstance(switch ("s3cret") {
+            case 1 -> { name = "s3cret"; yield "RC4"; }
+            default -> load("s3cret");
+        });
+    }
+}
+"#;
+        assert_eq!(
+            snippets(source),
+            [
+                "Cipher.getInstance(name = \"AES\")",
+                "Cipher.getInstance(switch (kind) { case … -> \"AES\"; default -> \"DES\"; })",
+                "Cipher.getInstance(switch (load(…)) { case …: yield \"AES\"; default: { log(…); yield \"DES\"; } })",
+                "Cipher.getInstance(switch (…) { case 1 -> { name = …; yield \"RC4\"; } default -> load(…); })",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_source_text_leaves_out_what_can_hold_a_secret() {
+        let source = r#"import javax.crypto.Cipher;
+import org.bouncycastle.crypto.kems.MLKEMExtractor;
+import org.bouncycastle.crypto.kems.MLKEMGenerator;
+import org.bouncycastle.crypto.kems.RSAKEMExtractor;
+class A {
+    Object key;
+    void a(Object given, String name) throws Exception {
+        new MLKEMExtractor(new MLKEMPrivateKeyParameters(P.ml_kem_768, Hex.decode("s3cret")));
+        new RSAKEMExtractor(new RSAKeyParameters(true, n, new BigInteger("s3cret", 16)), 32, kdf);
+        new MLKEMGenerator(new SecureRandom("s3cret".getBytes()));
+        new MLKEMGenerator(new SecureRandom(new byte[] {83, 51}));
+        new MLKEMExtractor(new Parameters() { String note = "s3cret"; });
+        new MLKEMExtractor(load('s', '3'));
+        new MLKEMExtractor(/* s3cret */ given /* s3cret */);
+        new MLKEMExtractor(this./* s3cret */key);
+        new/* s3cret */MLKEMExtractor(given);
+        Cipher.getInstance("AES", load("s3cret"));
+        Cipher.getInstance(name.equals("s3cret") ? "AES" : "DES");
+        Cipher.getInstance(name == "s3cret" ? "AES" : "DES");
+        Cipher.getInstance("AES" // s3cret
+            );
+    }
+}
+"#;
+        assert_eq!(
+            snippets(source),
+            [
+                "new MLKEMExtractor(new MLKEMPrivateKeyParameters(P.ml_kem_768, Hex.decode(…)))",
+                "new RSAKEMExtractor(new RSAKeyParameters(true, n, new BigInteger(…, 16)), 32, kdf)",
+                "new MLKEMGenerator(new SecureRandom(….getBytes()))",
+                "new MLKEMGenerator(new SecureRandom(new byte[] {…}))",
+                "new MLKEMExtractor(new Parameters() { String note = …; })",
+                "new MLKEMExtractor(load(…, …))",
+                "new MLKEMExtractor( given )",
+                "new MLKEMExtractor(this. key)",
+                "new MLKEMExtractor(given)",
+                "Cipher.getInstance(\"AES\", load(…))",
+                "Cipher.getInstance(name.equals(…) ? \"AES\" : \"DES\")",
+                "Cipher.getInstance(name.equals(…) ? \"AES\" : \"DES\")",
+                "Cipher.getInstance(name == … ? \"AES\" : \"DES\")",
+                "Cipher.getInstance(name == … ? \"AES\" : \"DES\")",
+                "Cipher.getInstance(\"AES\" )",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_source_text_of_code_that_does_not_parse_leaves_the_same_parts_out() {
+        for (argument, shown) in [
+            ("@ \"s3cret\".getBytes()", "… ….getBytes()"),
+            ("# \"s3cret\".getBytes()", "… ….getBytes()"),
+            ("given, \"s3cret\".getBytes( ", "given, ….getBytes( "),
+            ("Hex.decode(\"s3cret\" \"s3cret\")", "Hex.decode(… …)"),
+            // Parses, but a text is no condition: left by a broken call.
+            ("(\"s3cret\") ? given : \"x\"", "(…) ? given : \"x\""),
+        ] {
+            let source = format!(
+                "import org.bouncycastle.crypto.kems.MLKEMExtractor;\n\
+                 class A {{\n    Object a(Object given) {{\n        \
+                 return new MLKEMExtractor({argument});\n    }}\n}}\n"
+            );
+            assert_eq!(snippets(&source), [format!("new MLKEMExtractor({shown})")]);
+        }
+    }
+
+    #[test]
+    fn the_source_text_of_a_constant_holds_its_own_value_alone() {
+        let source = r#"class A {
+    @Named("s3cret") static final /* s3cret */ String FIRST = "SHA-224";
+    static final String SECOND /* s3cret */ = /* s3cret */ "SHA-384";
+    static final String
+        THIRD="SHA-512";
+    @Key(bytes = {83, 51}) static final String FOURTH = "SHA-256";
+}
+"#;
+        assert_eq!(
+            snippets(source),
+            [
+                "@Named(…) static final String FIRST = \"SHA-224\";",
+                "static final String SECOND = \"SHA-384\";",
+                "static final String THIRD=\"SHA-512\";",
+                "@Key(bytes = {…}) static final String FOURTH = \"SHA-256\";",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_source_text_of_a_long_sum_is_cut_after_a_bounded_number_of_nodes() {
+        // The first text of a sum lies under every `+`.
+        let snippet = |terms: usize| {
+            let source = format!(
+                "import javax.crypto.Cipher;\n\
+                 class A {{ void a() throws Exception {{ Cipher.getInstance({}); }} }}\n",
+                vec!["a"; terms].join(" + ")
+            );
+            scan(&source).findings[0].snippet.clone().unwrap()
+        };
+        let long = snippet(1_000);
+        assert!(long.starts_with("Cipher.getInstance(a + a + a"), "{long}");
+        assert!(long.ends_with('…'), "{long}");
+        assert_eq!(snippet(50_000), "Cipher.getInstance(…");
+    }
+
+    #[test]
+    fn the_source_text_of_a_key_leaves_its_bytes_out() {
+        let source = r#"import javax.crypto.spec.SecretKeySpec;
+class A {
+    byte[] held;
+    void a(byte[] given, A other) {
+        new SecretKeySpec("s3cret".getBytes(), "AES");
+        new SecretKeySpec(decode("s3cret"), 0, 16, "AES");
+        new SecretKeySpec(new byte[] {83, 51}, "AES");
+        new SecretKeySpec(/* s3cret */ given /* s3cret */, "AES");
+        new SecretKeySpec((byte[]) given, "AES");
+        new SecretKeySpec(decode("s3cret").bytes, "AES");
+        new SecretKeySpec(this.held, "AES");
+        new SecretKeySpec(other.held, "AES");
+        new SecretKeySpec(this./* s3cret */held, "AES");
+        new SecretKeySpec(given, nameFor("s3cret"));
+        new javax.crypto.spec.SecretKeySpec(
+            given,
+            "AES") { String note = "s3cret"; };
+        new SecretKeySpec();
+    }
+}
+"#;
+        assert_eq!(
+            snippets(source),
+            [
+                "new SecretKeySpec(…, \"AES\")",
+                "new SecretKeySpec(…, 0, 16, \"AES\")",
+                "new SecretKeySpec(…, \"AES\")",
+                "new SecretKeySpec(given, \"AES\")",
+                "new SecretKeySpec(…, \"AES\")",
+                "new SecretKeySpec(…, \"AES\")",
+                "new SecretKeySpec(this.held, \"AES\")",
+                "new SecretKeySpec(other.held, \"AES\")",
+                "new SecretKeySpec(this. held, \"AES\")",
+                "new SecretKeySpec(given, nameFor(…))",
+                "new javax.crypto.spec.SecretKeySpec(given, \"AES\")",
+                "new SecretKeySpec()",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_source_text_of_a_long_key_is_cut_and_holds_none_of_its_bytes() {
+        let source = format!(
+            "import javax.crypto.spec.SecretKeySpec;\n\
+             class A {{ void a() {{ new SecretKeySpec(\"{}\".getBytes(), \"{}\"); }} }}\n",
+            "s".repeat(MAX_SNIPPET_SOURCE_BYTES * 2),
+            "n".repeat(MAX_SNIPPET_SOURCE_BYTES * 2),
+        );
+        let snippet = scan(&source).findings[0].snippet.clone().unwrap();
+        assert!(
+            snippet.starts_with("new SecretKeySpec(…, \"nnn"),
+            "{snippet}"
+        );
+        assert!(snippet.ends_with("n…"), "{snippet}");
+        assert_eq!(snippet.chars().count(), MAX_SNIPPET_CHARS + 1);
+    }
+
+    #[test]
+    fn a_key_whose_name_is_null_at_first_takes_the_size_of_its_array() {
+        let source = r#"import javax.crypto.spec.SecretKeySpec;
+class A {
+    private byte[] held = null;
+    private byte[] never = null;
+    byte[] open = null;
+    void set() { held = new byte[32]; open = new byte[32]; }
+    void a() {
+        new SecretKeySpec(held, "AES");
+        byte[] local = null;
+        try { local = new byte[16]; } finally { }
+        new SecretKeySpec(local, "AES");
+        new SecretKeySpec(never, "AES");
+        new SecretKeySpec(open, "AES");
+    }
+}
+"#;
+        assert_eq!(
+            keys(source),
+            [
+                key("AES", Some(256)),
+                key("AES", Some(128)),
+                key("AES", None),
+                key("AES", None),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_key_takes_its_size_from_the_bytes_the_file_shows() {
+        let source = r#"import javax.crypto.spec.SecretKeySpec;
+class A {
+    static final int SIZE = 32;
+    static final byte[] FIXED = {1, 2, 3, 4, /* five */ 5, 6, 7, 8};
+    private final byte[] held = new byte[24];
+    void a(byte[] given, boolean b) {
+        new SecretKeySpec(new byte[16], "AES");
+        byte[] local = new byte[SIZE];
+        fill(local);
+        new SecretKeySpec(local, "AES");
+        new SecretKeySpec(FIXED, "DES");
+        new SecretKeySpec(new byte[] {1, 2, 3, 4}, "RC4");
+        new SecretKeySpec((byte[]) (held), "DESede");
+        new SecretKeySpec(this.held, "DESede");
+        new SecretKeySpec(given, 8, 16, "AES");
+        new SecretKeySpec(given, 0, SIZE, "HmacSHA256");
+        new SecretKeySpec(new byte[16], b ? "AES" : "SM4");
+        byte[] late;
+        late = new byte[2_0];
+        new SecretKeySpec(late, "HmacSHA1");
+    }
+    void fill(byte[] bytes) { }
+}
+"#;
+        assert_eq!(
+            keys(source),
+            [
+                key("AES", Some(128)),
+                key("AES", Some(256)),
+                key("DES", Some(64)),
+                key("RC4", Some(32)),
+                key("3DES", Some(192)),
+                key("3DES", Some(192)),
+                key("AES", Some(128)),
+                key("HMAC-SHA256", Some(256)),
+                // Each name the key can have is a key of that size.
+                key("AES", Some(128)),
+                key("SM4", Some(128)),
+                key("HMAC-SHA1", Some(160)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_key_whose_bytes_the_file_does_not_size_has_no_size() {
+        let source = r#"import javax.crypto.spec.SecretKeySpec;
+class A {
+    byte[] shared = new byte[16];
+    void a(byte[] given, int count, boolean b) {
+        new SecretKeySpec(given, "AES");
+        new SecretKeySpec(new byte[count], "AES");
+        new SecretKeySpec(new byte[256 / 8], "AES");
+        new SecretKeySpec(make(), "AES");
+        new SecretKeySpec(given, 0, count, "AES");
+        new SecretKeySpec(new byte[16], 0, count, "AES");
+        new SecretKeySpec(new byte[0], "AES");
+        new SecretKeySpec(new byte[16L], "AES");
+        byte[] twice = new byte[16];
+        if (b) { twice = new byte[32]; }
+        new SecretKeySpec(twice, "AES");
+        byte[] copied = given;
+        new SecretKeySpec(copied, "AES");
+        byte[] grown = new byte[16];
+        grown = java.util.Arrays.copyOf(grown, 32);
+        new SecretKeySpec(grown, "AES");
+        new SecretKeySpec(shared, "AES");
+        new SecretKeySpec(b ? new byte[16] : new byte[16], "AES");
+    }
+    byte[] make() { return new byte[16]; }
+}
+"#;
+        // The last but one is a field that code in another file can assign.
+        let expected: Vec<_> = std::iter::repeat_n(key("AES", None), 13).collect();
+        assert_eq!(keys(source), expected);
+    }
+
+    #[test]
+    fn an_array_longer_than_any_key_gives_no_size() {
+        let elements = |count: usize| vec!["1"; count].join(", ");
+        let source = |count: usize| {
+            format!(
+                "import javax.crypto.spec.SecretKeySpec;\n\
+                 class A {{\n\
+                 static final byte[] DATA = {{{}}};\n\
+                 void a() {{ new SecretKeySpec(DATA, \"AES\"); }}\n\
+                 }}\n",
+                elements(count)
+            )
+        };
+        assert_eq!(
+            keys(&source(MAX_KEY_BYTES)),
+            [key("AES", u32::try_from(MAX_KEY_BYTES * 8).ok())]
+        );
+        assert_eq!(keys(&source(MAX_KEY_BYTES + 1)), [key("AES", None)]);
+
+        // The same holds for an array made with a length, and for a
+        // length the constructor is passed.
+        let made = "import javax.crypto.spec.SecretKeySpec;
+class A {
+    void a(byte[] given) {
+        new SecretKeySpec(new byte[1024], \"AES\");
+        new SecretKeySpec(new byte[1025], \"AES\");
+        byte[] buffer = new byte[8192];
+        new SecretKeySpec(buffer, \"AES\");
+        new SecretKeySpec(given, 0, 1024, \"AES\");
+        new SecretKeySpec(given, 0, 1025, \"AES\");
+        new SecretKeySpec(buffer, 0, 16, \"AES\");
+    }
+}
+";
+        assert_eq!(
+            keys(made),
+            [
+                key("AES", Some(8192)),
+                key("AES", None),
+                key("AES", None),
+                key("AES", Some(8192)),
+                key("AES", None),
+                key("AES", Some(128)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_key_with_no_name_the_file_shows_keeps_its_size() {
+        let source = r#"import javax.crypto.spec.SecretKeySpec;
+class A {
+    void a(String name) {
+        new SecretKeySpec(new byte[32], name);
+        new SecretKeySpec(new byte[32], "Blowfish");
+    }
+}
+"#;
+        assert_eq!(
+            keys(source),
+            [
+                ("unknown".to_owned(), Confidence::Medium, Some(256)),
+                key("BLOWFISH", Some(256)),
+            ]
+        );
     }
 }

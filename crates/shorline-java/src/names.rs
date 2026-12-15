@@ -3,7 +3,9 @@
 use std::collections::{HashMap, HashSet};
 
 use serde::Deserialize;
-use shorline_core::{Algorithm, Digest, Kdf, KeyDerivation, Mode, Padding, Parameters, Primitive};
+use shorline_core::{
+    Algorithm, Digest, Kdf, KeyDerivation, Mode, Padding, Parameters, Primitive, Protocol,
+};
 
 use crate::rules::{NameSyntax, RuleError};
 
@@ -241,6 +243,19 @@ impl NameTable {
             NameSyntax::Signature => self
                 .signature(written, Hashes::Any)
                 .unwrap_or_else(|| Named::other(written)),
+            NameSyntax::Key => {
+                let named = self.plain(written, Hashes::Any);
+                // A plain name can hold a slash, as `SHA-512/256` does,
+                // so the whole name is tried first.
+                let first = written
+                    .split_once('/')
+                    .map(|(first, _)| first.trim())
+                    .filter(|first| !first.is_empty());
+                match (&named.algorithm, first) {
+                    (Algorithm::Other(_), Some(first)) => self.plain(first, Hashes::Any),
+                    _ => named,
+                }
+            }
         }
     }
 
@@ -772,6 +787,34 @@ fn padding(written: &str) -> Option<Padding> {
     })
 }
 
+/// The protocol `written` names where an `SSLContext` is asked for.
+///
+/// Java ignores the case of the name. `Default` is the context the JDK
+/// sets up itself, which is for TLS. A name Java does not take, such as
+/// `TLS 1.1`, is the protocol reports show by that name, so that one name
+/// in a report is never two protocols.
+pub(crate) fn protocol(written: &str) -> Protocol {
+    let words: Vec<&str> = written.split_whitespace().collect();
+    let name = words.join(" ").to_uppercase();
+    match name.as_str() {
+        "SSL" => Protocol::Ssl,
+        "SSLV2" => Protocol::Ssl2,
+        "SSLV3" => Protocol::Ssl3,
+        "TLS" | "DEFAULT" => Protocol::Tls,
+        "TLSV1" | "TLSV1.0" => Protocol::Tls10,
+        "TLSV1.1" => Protocol::Tls11,
+        "TLSV1.2" => Protocol::Tls12,
+        "TLSV1.3" => Protocol::Tls13,
+        "DTLS" => Protocol::Dtls,
+        "DTLSV1" | "DTLSV1.0" => Protocol::Dtls10,
+        "DTLSV1.2" => Protocol::Dtls12,
+        "DTLSV1.3" => Protocol::Dtls13,
+        _ => Protocol::known()
+            .find(|known| known.to_string() == name)
+            .unwrap_or(Protocol::Other(name)),
+    }
+}
+
 /// The digest a hash makes inside a scheme built on it, when `algorithm`
 /// is a hash: its family, length and any truncation.
 pub(crate) fn hash_digest(algorithm: &Algorithm, parameters: &Parameters) -> Option<Digest> {
@@ -922,6 +965,58 @@ mod tests {
             reported("blowfish/cbc/pkcs5padding"),
             reported("Blowfish/CBC/PKCS5Padding")
         );
+    }
+
+    #[test]
+    fn a_protocol_is_read_in_any_case_and_by_each_spelling() {
+        for (written, expected) in [
+            ("SSL", Protocol::Ssl),
+            ("SSLv2", Protocol::Ssl2),
+            ("SSLv3", Protocol::Ssl3),
+            ("TLS", Protocol::Tls),
+            ("Default", Protocol::Tls),
+            ("TLSv1", Protocol::Tls10),
+            ("TLSv1.0", Protocol::Tls10),
+            ("TLSv1.1", Protocol::Tls11),
+            ("tlsv1.2", Protocol::Tls12),
+            (" TLSv1.3 ", Protocol::Tls13),
+            ("DTLS", Protocol::Dtls),
+            ("DTLSv1", Protocol::Dtls10),
+            ("DTLSv1.0", Protocol::Dtls10),
+            ("DTLSv1.2", Protocol::Dtls12),
+            ("DTLSv1.3", Protocol::Dtls13),
+            ("gmtls", Protocol::Other("GMTLS".to_owned())),
+            ("TLSv1.10", Protocol::Other("TLSV1.10".to_owned())),
+        ] {
+            assert_eq!(protocol(written), expected, "{written}");
+        }
+    }
+
+    #[test]
+    fn the_name_a_report_shows_is_read_as_the_protocol_it_stands_for() {
+        for known in Protocol::known() {
+            let shown = known.to_string();
+            for written in [&shown, &shown.to_lowercase(), &shown.replace(' ', " \t ")] {
+                assert_eq!(protocol(written), known, "{written}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_key_given_a_transformation_is_named_by_its_first_part() {
+        let reported = |written| reported(NameSyntax::Key, written);
+        assert_eq!(reported("AES"), "AES");
+        assert_eq!(reported("HmacSHA256"), "HMAC-SHA256");
+        assert_eq!(reported("AES/GCM/NoPadding"), "AES");
+        assert_eq!(reported(" DESede / CBC / PKCS5Padding"), "3DES");
+        // A name the table lacks is cut the same way.
+        assert_eq!(reported("Blowfish/CBC/PKCS5Padding"), "BLOWFISH");
+        assert_eq!(reported("Blowfish"), "BLOWFISH");
+        // With nothing before the slash there is no first part to take.
+        assert_eq!(reported("/CBC"), "/CBC");
+        // A plain name that holds a slash is read whole.
+        assert_eq!(reported("HmacSHA512/256"), "HMAC-SHA512/256");
+        assert_eq!(reported("SHA-512/256"), "SHA-512/256");
     }
 
     #[test]

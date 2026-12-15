@@ -7,12 +7,17 @@ Status: early development
 ## What works today
 
 - `shorline scan` walks a directory, skipping hidden files and what `.gitignore` excludes. It prints a table, writes a CycloneDX 1.6 CBOM in JSON and a SARIF file for GitHub code scanning, and can fail a build.
-- In Java source, it finds the calls that pick an algorithm by name: `Cipher`, `Signature`, `KeyPairGenerator`, `KeyAgreement`, `KeyFactory`, `MessageDigest`, `Mac`, `KeyGenerator` and `KEM`, and curves chosen with `new ECGenParameterSpec(...)`.
-- It finds BouncyCastle's own classes: engines, key wraps, integrated encryption, modes, paddings, signers, key agreement, KEMs, key pair generators, MACs, digests and named curves. An engine, signer, digest or MAC built inline as an argument of the class that uses it counts as one use: `new GCMBlockCipher(new AESEngine())` is AES in GCM.
-- It reads a name written as a literal, as a constant declared in the same file, or as a local variable set once.
-- It reads the key size or curve a generator is given, such as `initialize(2048)`.
+- In Java source, it finds the calls that pick an algorithm by name: `Cipher`, `Signature`, `KeyPairGenerator`, `KeyAgreement`, `KeyFactory`, `SecretKeyFactory`, `MessageDigest`, `Mac`, `KeyGenerator` and `KEM`, and curves chosen with `new ECGenParameterSpec(...)`.
+- It finds BouncyCastle's own classes: engines, key wraps, integrated encryption, modes, paddings, signers, key agreement, KEMs, key pair generators, MACs, digests and named curves, and the `JcaContentSignerBuilder` that builds the signer of a certificate, a CRL or a CMS message. An engine, signer, digest or MAC built inline as an argument of the class that uses it counts as one use: `new GCMBlockCipher(new AESEngine())` is AES in GCM.
+- A class counts when the file writes its full name or imports it: by name, with its package, as in `import javax.crypto.*;`, or with its module, as in `import module java.base;` or `import module java.se;`. A Java 25 file with no class around its methods has `java.base` without an import. Where a `Mac.java` in the same directory and package declares a `Mac`, that is the class meant, unless the file imports the JDK's by name.
+- It reads a name written as a literal, or held in a constant, a local variable, a parameter or a field of the same file.
+- When the code can pass one of several names, each name it can pass gives a finding of its own at that call, with its own verdict: a local set in several branches, the two sides of `?:`, or a method of the same file that returns one of several names. `MessageDigest.getInstance(old ? "MD5" : "SHA-256")` is a `weak-now` alert for MD5 and a `fine` entry for SHA-256. A method counts when it is `static`, `private` or `final` and has a body, no other method of the file has its name with the same number of parameters or a variable number, and the call is on its class's name or sits in that class outside any class nested there. In a class that extends another, only a call with no arguments counts, since the class may inherit a method that fits the arguments better.
+- When the code can also pass a name this file does not show, each name it does show is a default: a finding of its own, with its own verdict, that alerts and counts for `--fail-on` like any other. A parameter or a local given a fallback, as in `if (algorithm == null) algorithm = DEFAULT;`, gives its fallback as a default. So does a field: what it is declared with and every name the file assigns it are defaults when a setter, a caller or another file can give it something else. What it is declared with is left out when every constructor, or an initializer block, always replaces it, or a `static` block for a `static` field. A field that only this file assigns, with names alone, gives those names as plain findings. A generator whose name is a default takes no key size.
+- It reads the key size or curve a generator is given, such as `initialize(2048)`. A curve held in a name is read as an algorithm name is, when the code can give it only one value. A size is read from a number, or from a constant, local, parameter or field of the same file that can hold only that number.
 - It reports string constants that name an algorithm, even when no call it sees uses them.
-- Each algorithm becomes one CBOM component, with a verdict and every place it was seen.
+- It lists each key built from bytes with `new SecretKeySpec(bytes, "AES")`: the algorithm the key is for and, where the file shows how many bytes the key takes, its size. The size is read from an array made as `new byte[16]` or with its elements written out, passed in place or held in a name that can hold only that array, or from the length the constructor is given. A key of more than 1,024 bytes gets no size: that is a buffer, not a key. A key whose name can be one of several is listed under each. A key is inventory: it is in the CBOM and counted under the table, and it never alerts or fails a build. The call that uses the key does.
+- It lists each `SSLContext.getInstance(name)` as a protocol, such as TLS 1.2. A retired version alerts as `weak-now`: SSL 2.0, SSL 3.0, TLS 1.0, TLS 1.1 and DTLS 1.0. The alert is for the version the code asks for: on current JDKs the name limits only a client, so a server made with `TLSv1.1` still runs TLS 1.3 and TLS 1.2, and the call does not show which side it is for. Any other is in the CBOM and counted under the table, and never alerts, since the name does not say which key exchange a connection runs. `SSL` with no version is one of these: the JDK takes it for `TLS`.
+- Each algorithm, and each version of a protocol, becomes one CBOM component, with a verdict and every place it was seen.
 - In Maven `pom.xml` files, it finds dependencies on about 20 crypto libraries, such as BouncyCastle, Tink, Conscrypt, Nimbus JOSE+JWT and Apache MINA SSHD. A version written as a property, or left to `dependencyManagement`, is read from the POM and from its parent POMs in the scanned tree. Dependencies on the build's own modules are left out.
 - In Gradle builds, it finds the same libraries in three places:
   - Build scripts in Groovy (`*.gradle`) or Kotlin (`*.gradle.kts`): coordinates written as a string, such as `"org.bouncycastle:bcprov-jdk18on:$bcVersion"`, or as `group`, `name` and `version`, either by key or, in a Kotlin `dependencies` block, in that order with no keys. It also reads `library("alias", "group", "name")` in a catalog that a settings script builds. What a build passes to `exclude` is left out, and so are capabilities, as in `withCapability(...)`. A version written as `$name` is read from the `def` or `val` that declares the name in the script. Any other name, such as one set with `ext` or in `gradle.properties`, counts only when every script and `gradle.properties` of the build that sets it gives it the same value. A Kotlin script reads such a name through a declaration, such as `val bcVersion: String by project`. A build is everything below its `settings.gradle` or `settings.gradle.kts`, apart from builds inside it, `buildSrc`, and source sets such as `src/test`, which hold test data. A convention plugin counts as part of the build that holds its `buildSrc`, or, in an included build such as `build-logic`, as part of every build scanned.
@@ -22,12 +27,30 @@ Status: early development
 Not yet:
 
 - Names held in a constant declared in another file. The call is still reported, with the algorithm as `unknown`.
+- Names that reach a call only from a caller, from another file, or through a method that returns what another method returns, with no name in the call's own file. Also a local given a name in another branch of the `if` or `switch` that holds the call, or again after the call, as in a loop. The call is reported, with the algorithm as `unknown`. So is a call with more than 8 names, a local set in more than 32 places, or a name whose values take more than 64 branches, returns and names to read.
+- Telling that a name given just before a `return` or a `throw` cannot reach a later call. It is reported with the others.
+- Fields set by reflection, as a JSON or XML mapper or a dependency injector sets them. A `private` or `final` field is taken to hold only what its own file gives it.
+- Reading the names a `switch` compares a parameter with. In `switch (algorithm) { case "EC": break; default: algorithm = "RSA"; }`, RSA is a default and EC is not reported.
+- Module imports other than `java.base` and `java.se`, such as that of BouncyCastle's module. A call to a class the file gets only that way is not reported.
+- Telling that a class of the project hides a JDK class that comes with its package or module, when the class is in a file of another name or another directory. After `import javax.crypto.*;`, a call to the project's own `Mac` in such a file is reported as the JDK's. So is a test's call to a `Mac` of the package it tests, when tests sit in a directory of their own.
+- Fields of a Java 25 file with no class around its methods, when they are declared below the method that uses them or read as `this.name`. The call is reported, with the algorithm as `unknown`.
+- Calls through a static import. After `import static javax.crypto.Cipher.getInstance;`, `getInstance("DES")` is not reported. A call that names its class, as `Cipher.getInstance("DES")` does, is.
+- Telling that a call with arguments runs a method inherited from an interface, and not the method of the same name and number of parameters in its own class. The call is read from its own class's method.
 - A BouncyCastle mode, padding, `CMac`, `GMac` or `DSADigestSigner` given an engine or signer built elsewhere: the engine is reported where it is built, without the class that uses it.
 - BouncyCastle engines other than RSA, ElGamal, AES, DES, Triple DES, RC4 and ChaCha20. A mode, padding or MAC given one inline is reported with the algorithm as `unknown`. Given one built elsewhere, nothing is reported.
 - The parts of integrated encryption built from BouncyCastle's classes. `new IESEngine(...)` is reported as ECIES or DHIES, by the key agreement it is given. Given an agreement built elsewhere, only the agreement is reported, where it is built. The KDF, the MAC and the cipher it is given are reported on their own, and a hash given to a KDF class is reported as a plain hash, so SHA-1 there is `weak-now`.
 - Algorithms named by an OID, such as `1.2.840.113549.1.1.11`, and some names that only BouncyCastle gives, such as the GOST algorithms. The call is reported, with the verdict `unknown`.
 - The curve of a BouncyCastle EC key: the curve lookup is reported on its own, and the key pair generator as EC with no curve.
-- A key size that is not written where the generator is initialized: one passed in as a parameter, one carried by a parameter spec built elsewhere, or that of a key decoded from bytes. The call is reported as `quantum-vulnerable` with no size, even when the key is under 2048 bits.
+- A key size that the file does not settle: one that a caller passes in, one carried by a parameter spec built elsewhere, or that of a key decoded from bytes. The call is reported as `quantum-vulnerable` with no size, even when the key is under 2048 bits.
+- BouncyCastle curve tables other than `CustomNamedCurves`, `SECNamedCurves`, `NISTNamedCurves` and the two `ECNamedCurveTable` classes. A lookup in another table is not reported.
+- BouncyCastle digest classes other than those of MD2, MD4, MD5, SHA-1, SHA-256, SHA-512, SHA-3 and RIPEMD-160. One built on its own is not reported, and a class given one inline is reported without its digest.
+- A verdict for RIPEMD-160. `new RIPEMD160Digest()` and the name `RIPEMD160` are reported as `unknown`. A BouncyCastle class given that digest inline as the digest it hashes with is reported without it, and the digest beside it. Given inline as OAEP's hash or a mask hash, it is not reported at all.
+- A verdict for Streamlined NTRU Prime, a post-quantum KEM that is not a NIST standard. BouncyCastle's `SNTRUPrimeKeyPairGenerator`, `SNTRUPrimeKEMGenerator` and `SNTRUPrimeKEMExtractor`, and the name `SNTRUPRIME`, are reported as `unknown`.
+- BouncyCastle KEM classes other than those of ML-KEM, Streamlined NTRU Prime, ECIES and RSA. Another, such as `NTRULPRimeKEMGenerator` or `FrodoKEMGenerator`, is not reported, and neither is its key pair generator.
+- Keys built with a class other than `SecretKeySpec`, such as `DESKeySpec` or `PBEKeySpec`, and the size of a key whose bytes come from a parameter, a method or another file, or whose length is written other than as a decimal number or a name of one, such as `new byte[128 / 8]` or `new byte[0x10]`. A key's size changes no verdict, and nothing links a key to the calls that use it.
+- The rest of a TLS setup: cipher suites, named groups, signature schemes, and the versions turned on with `setEnabledProtocols` or `setProtocols`. `SSLContext.getDefault()` is not listed either, and neither is a version set in another library, such as Netty or Apache HttpClient.
+- PBKDF2 names given to a `SecretKeyFactory`, such as `PBKDF2WithHmacSHA256`, and the bare name `PBE`, which SunJCE takes as `PBEWithMD5AndDES`. The call is reported, with the verdict `unknown`.
+- One report for a password-based key named twice: to a `SecretKeyFactory`, then to the `Cipher` that uses the key. Each call is reported, so one use of `PBEWithMD5AndDES` can give two alerts.
 - A library version set by an imported BOM, by a parent POM outside the scanned tree, or by a profile's properties. The library is reported without a version.
 - A Gradle version set by a `platform(...)` BOM, by a property path such as `$versions.bc`, or by any other expression. The library is reported without a version. So is one with a rich version: `{ strictly = "1.78" }` in a catalog, or a block such as `{ version { strictly("1.78") } }` in a script. A `version { … }` block on a catalog library, or on a dependency created in another statement, is not read: the version first written is reported.
 - A Gradle version that stands in for another: the `_` of the refreshVersions plugin, `%s`, `{{bcVersion}}`, or any text in coordinates changed with `.replace(...)` or `.format(...)`. The library is reported without a version. Coordinates changed in any other way after they are written, such as `"…:1.7".concat("8")` or `map.version = "1.78"`, are reported as first written. So is a version changed with `++`.
@@ -105,7 +128,7 @@ shorline scan path/to/project --cbom cbom.cdx.json
 | `--sarif <file>` | Writes the calls that need attention as SARIF 2.1.0, for GitHub code scanning. |
 | `--markdown <file>` | Writes the table as Markdown, up to 100 rows. |
 | `--exclude <pattern>` | Leaves out what is found in matching paths. May be repeated. |
-| `--fail-on weak-now` | Fails the scan if a call uses an algorithm that is weak now. |
+| `--fail-on weak-now` | Fails the scan if a call uses an algorithm that is weak now, or a retired version of TLS. |
 | `--fail-on quantum-vulnerable` | Fails the scan if a call uses one that is quantum-vulnerable or weak now. |
 | `--fail-on-skipped` | Fails the scan if a file or directory was skipped, or a Java file has syntax errors. |
 | `--baseline <file>` | With `--fail-on`, fails only on uses that this earlier CBOM does not list. Without `--fail-on` it is an error. See below. |
@@ -118,11 +141,11 @@ shorline scan --markdown - >> "$GITHUB_STEP_SUMMARY"
 
 The exit code is 0 when the scan passes, 1 when one of the `--fail-on` options fails it, and 2 on an error. A scan that fails still writes its outputs. A scan that finds no Java or build file passes, with a warning.
 
-Only calls count for `--fail-on`: a library, or a constant that names an algorithm, fails nothing. Neither does a call whose algorithm Shorline does not know or cannot read. The table lists such calls as `unknown`, so a scan that passes may still have some to check by hand.
+Only calls count for `--fail-on`: a library, a constant that names an algorithm, or a key built from bytes fails nothing. Neither does a call whose algorithm Shorline does not know or cannot read. The table lists such calls as `unknown`, so a scan that passes may still have some to check by hand. A TLS context counts as a call when it asks for a retired version, and fails nothing otherwise. One whose name Shorline cannot read may ask for a retired version too; it has no row, and such contexts are counted apart under the table.
 
 The scan trusts the `.gitignore` files in the tree. A file that one of them matches is not scanned, even if git tracks it, and neither are hidden files and symbolic links. So a pull request that changes a `.gitignore` can hide code from `--fail-on`.
 
-Patterns for `--exclude` are written as in a `.gitignore` file at the top of the scanned directory, with forward slashes on every system. `**/src/test/` leaves out the test code of every module; `src/test/` only that at the top. Excluded files are not counted, but they are still read, since a build file may set a version that another one uses.
+Patterns for `--exclude` are written as in a `.gitignore` file at the top of the scanned directory, with forward slashes on every system. `**/src/test/` leaves out the test code of every module; `src/test/` only that at the top. Excluded files are not counted. An excluded build file is still read, since it may set a version that another one uses; an excluded Java file is read only when it is named like a class Shorline looks for, such as `Mac.java`, which may be the class that the files beside it mean.
 
 A count goes to standard error:
 
@@ -130,7 +153,7 @@ A count goes to standard error:
 files scanned: 42, skipped: 0, findings: 7
 ```
 
-`skipped` counts files and directories Shorline could not read, including a build file over 4 MiB, a `pom.xml` that cannot be read as a POM, and a version catalog that is not TOML. A Java file with syntax errors is not skipped: what parses is scanned, with a warning that findings may be missing.
+`skipped` counts files and directories Shorline could not read, including a build file over 4 MiB, a `pom.xml` that cannot be read as a POM, a version catalog that is not TOML, and a Java file that takes more than 10 seconds to parse. The 10 seconds are elapsed time, so a file close to the limit can be skipped on a slower or busier machine. A Java file with syntax errors is not skipped: what parses is scanned, with a warning that findings may be missing.
 
 Files are scanned in parallel, one thread per logical CPU. To use fewer, set `RAYON_NUM_THREADS`, such as `RAYON_NUM_THREADS=4`. The output is the same on any number of threads.
 
@@ -148,9 +171,10 @@ Write it with the same `--exclude` options as the gate run. Then give it to each
 shorline scan --fail-on quantum-vulnerable --baseline shorline-baseline.cdx.json
 ```
 
-- **New:** a file has more calls of an algorithm through one API, such as RSA through `KeyPairGenerator.getInstance`, than the baseline lists for it. Lines do not count, so code that moves within its file is not new. Calls are counted as the CBOM lists them, so two equal calls on one line are one, where the table counts two.
+- **New:** a file has more calls of an algorithm through one API, such as RSA through `KeyPairGenerator.getInstance`, than the baseline lists for it. A retired version of TLS counts as an algorithm does. Lines do not count, so code that moves within its file is not new. Calls are counted as the CBOM lists them, so two calls on one line are one when their source text there reads the same, where the table counts two. That text leaves out what can hold a secret, so `load("a")` and `load("b")` read the same.
 - **Reported:** each place with new uses, a file, an algorithm and an API, goes to standard error and to the `--markdown` summary with its lines. Both name the first 100 places, and the summary stops sooner if they are long. When nothing is new, both say so. The table and the other outputs still list every use.
-- **Limits:** a renamed or moved file counts as new. A Shorline update that names an algorithm more exactly can make old uses look new, so Shorline warns when another version wrote the baseline. In either case, write the baseline again.
+- **Keys:** a key built from bytes is not a use. The baseline does not count it, so a key is never new.
+- **Limits:** a renamed or moved file counts as new. A Shorline update that finds calls it did not read before, or names an algorithm more exactly, can make old uses look new, so Shorline warns when another version wrote the baseline. In either case, write the baseline again.
 - **Removed uses:** a use removed from the code stays in the baseline, and a new use at its place passes until the baseline is written again. Standard error and the summary say how many such uses the baseline lists at the gate's verdict or worse, leaving out files that `--exclude` matches. A removed name constant counts too when calls use its algorithm, as the CBOM lists them together.
 - **Updating:** `--baseline` and `--cbom` may name the same file. The run is gated by the old baseline, then writes the new one over it, even when the gate fails. That accepts every use it found, so do it on purpose, not in every run.
 - **The file:** a CBOM that Shorline wrote, of at most 64 MiB. Anything else is an error. `--sarif` and `--markdown` may not name it.
@@ -164,11 +188,23 @@ Each algorithm is a component of type `cryptographic-asset`. Its `evidence` list
 | --- | --- |
 | `shorline:verdict` | `fine`, `quantum-vulnerable`, `weak-now` or `unknown` |
 | `shorline:nist-transition` | NIST's transition dates, on quantum-vulnerable assets |
-| `shorline:confidence` | `high` when a call names the algorithm, `medium` when it does not, `low` when only a constant or a library declaration was seen; the highest across every place |
+| `shorline:confidence` | `high` when a call, or the code that builds a key, names the algorithm, `default` when it names it as a default that other code can change, `medium` when it names none, `low` when only a constant or a library declaration was seen; the highest across every place |
 | `shorline:rule` | the rule that matched, once per rule |
 | `shorline:scope` | on libraries: each Maven scope or Gradle configuration the library is declared in, such as `compile`, `implementation` or `runtimeClasspath`; in a Gradle script, other calls given coordinates count too, such as `force` |
 
+Keys built from bytes are components of type `cryptographic-asset` too, with the asset type `related-crypto-material` in place of `algorithm`: one for each algorithm the keys are for, at each size. Such a component is named `AES key`, or `AES key, 128 bits` where the code shows the size. Its `relatedCryptoMaterialProperties` give the type `secret-key` and, when known, the `size` in bits. It has the same properties, with the verdict of the algorithm the key is for, and does not refer to that algorithm's component. In the source text, the bytes of a key stay only when they are a plain name, as in `new SecretKeySpec(keyBytes, "AES")`.
+
+Protocols are components of type `cryptographic-asset` with the asset type `protocol`: one for each version, such as `TLS 1.2`, or `TLS` where the name gives none. A call whose name Shorline cannot read is listed under `unknown protocol`. Their `protocolProperties` give the `version` when known, and the type: `tls` for TLS and for `SSL` with no version, `other` for SSL 2.0, SSL 3.0, DTLS and any name Shorline does not know, and `unknown` for a name it cannot read. They have the same properties, with the verdict `weak-now` for a retired version and `unknown` for any other.
+
 Each crypto library a build file declares, at each version, is a component of type `library`. Its `bom-ref` and `purl` are its package URL, such as `pkg:maven/org.bouncycastle/bcprov-jdk18on@1.86`, and its `description` says what the library is for. Its `evidence` lists every declaration, with the coordinates as the file writes them. A library has no verdict: the build file names it, not which of its algorithms the code uses. A library in a version catalog has no scope, since a catalog names no configuration.
+
+A CBOM is made to be passed on, so the source text leaves out the parts of the code that can hold a secret:
+
+- A string or character literal stays only where the call takes it itself, as in `Cipher.getInstance("AES", "BC")`. One inside another call becomes `…`, as in `new MLKEMExtractor(load(…))`.
+- The elements of an array written out become `…`, and so does code that does not parse.
+- Comments are left out.
+
+This is not a promise that a CBOM holds no secret. One given straight to a call Shorline reports, or written as a plain number, still shows.
 
 `weak-now` means broken or too weak today, quantum computers aside:
 
@@ -176,6 +212,7 @@ Each crypto library a build file declares, at each version, is a component of ty
 - The ciphers DES, 3DES, RC2 and RC4, key wraps built on them included, and integrated encryption that encrypts with one, such as `ECIESwithSHA256andDESEDE-CBC`.
 - RSA, DSA, DH, MQV, DHIES and ElGamal keys under 2048 bits, where Shorline can read the size. Longer keys, and those of unknown size, are `quantum-vulnerable`.
 - Signatures and password-based keys built on one of those hashes, and HMAC over MD2 or MD4.
+- SSL 2.0, SSL 3.0, TLS 1.0, TLS 1.1 and DTLS 1.0, which RFC 6176, RFC 7568 and RFC 8996 retire.
 
 HMAC over MD5 or SHA-1 is not weak, since collisions do not break it. Nor is PBKDF2 over either, since it uses HMAC, nor a key-derivation function that turns a shared secret into a key, such as the one in `ECDHwithSHA1KDF`, in SM2 encryption or in `ECIES`, which BouncyCastle runs with SHA-1 unless the name gives another hash.
 
@@ -188,7 +225,7 @@ permissions:
   contents: read
 steps:
   - uses: actions/checkout@v7
-  - uses: userepo/shorline@v0.1.0-rc.2
+  - uses: userepo/shorline@v0.1.0-rc.5
     with:
       fail-on: weak-now
 ```
@@ -214,7 +251,7 @@ steps:
 To keep the CBOM, upload it as an artifact:
 
 ```yaml
-  - uses: userepo/shorline@v0.1.0-rc.2
+  - uses: userepo/shorline@v0.1.0-rc.5
     id: shorline
   - uses: actions/upload-artifact@v7
     with:
@@ -238,7 +275,7 @@ permissions:
   contents: read
 steps:
   - uses: actions/checkout@v7
-  - uses: userepo/shorline@v0.1.0-rc.2
+  - uses: userepo/shorline@v0.1.0-rc.5
     with:
       code-scanning: true
 ```
@@ -263,9 +300,10 @@ A rule names the problem, so that filtering alerts by rule answers a question su
 | `weak-now/` plus `md2`, `md4`, `md5`, `sha-1`, `des`, `3des`, `rc2`, `rc4` or `short-key` | High (7.5) | Yes |
 | `quantum-vulnerable/` plus `rsa`, `dsa`, `dh`, `mqv`, `elgamal`, `dhies`, `ec`, `ecdsa`, `ecdh`, `ecmqv`, `ecnr`, `ecies`, `eddsa` or `sm2` | Medium (5.0) | No |
 
-- A `weak-now` result takes the rule of what makes it weak: `SHA1withRSA` is under `weak-now/sha-1`, RSA with a 1024-bit key under `weak-now/short-key`, and integrated encryption with 3DES under `weak-now/3des`. So `quantum-vulnerable/rsa` lists the RSA calls with no such problem; the CBOM lists every RSA call.
+- A `weak-now` result takes the rule of what makes it weak: `SHA1withRSA` is under `weak-now/sha-1`, RSA with a 1024-bit key under `weak-now/short-key`, and integrated encryption with 3DES under `weak-now/3des`. A weak cipher keyed from a password takes the cipher's rule: `PBEWithMD5AndDES` is under `weak-now/des`. So `quantum-vulnerable/rsa` lists the RSA calls with no such problem; the CBOM lists every RSA call.
 - To fail pull requests on quantum-vulnerable calls too, set the threshold of the code scanning rule in a GitHub ruleset to "Medium or higher".
 - Each result carries the rule that detected the call as the property `shorline:rule`, and the algorithm's name in the CBOM as `shorline:algorithm`.
+- An alert for a default ends with "It is a default: code elsewhere can pick another algorithm."
 - An alert's message names the algorithm as the CBOM does, such as `RSA-2048`. A name with anything but letters, digits, `-`, `_`, `/`, `.` and `+` can only come from text in the scanned code, such as a curve's name. The message then names the family, such as `EC`, so that nothing from the code can show as a link in an alert.
 - Paths start at the root of the git repository, since GitHub reads them from there. That is the scanned directory, if it has a `.git` in it, or else the nearest directory above it that does. A submodule has a `.git` of its own, so the paths of a scan inside one start at the submodule: upload such a scan from the submodule's own repository. Outside a repository they start at the scanned directory.
 - GitHub takes at most 25,000 results in a file. Past that, Shorline keeps the `weak-now` results first and warns how many it left out.

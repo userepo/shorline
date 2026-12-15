@@ -1137,6 +1137,75 @@ fn the_strict_gate_fails_on_java_that_does_not_parse() {
 }
 
 #[test]
+fn a_module_import_is_read_and_is_no_syntax_error() {
+    let root = fresh_tree("cli-module-import");
+    fs::write(
+        root.join("Old.java"),
+        "import module java.base;\n\
+         class Old { Object a() throws Exception { return Cipher.getInstance(\"DES\"); } }\n",
+    )
+    .unwrap();
+
+    let (code, stdout, stderr) = run(&root, &["--fail-on-skipped"]);
+
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(stderr, "files scanned: 2, skipped: 0, findings: 1\n");
+    assert!(stdout.contains("Old.java:2"), "{stdout}");
+}
+
+#[test]
+fn a_class_of_the_project_beside_a_file_is_not_taken_for_the_jdk_class() {
+    let root = fresh_tree("cli-class-beside");
+    let write = |path: &str, text: &str| {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    let own = "class Mac { static Object getInstance(String name) { return name; } }\n";
+    let caller = "import module java.base;\n\
+                  class Port { Object a() { return Mac.getInstance(\"HmacMD5\"); } }\n";
+    write("net/Mac.java", own);
+    write("net/Port.java", caller);
+    write("seal/Port.java", caller);
+
+    // A file that `--exclude` matches still declares its class.
+    for options in [&[][..], &["--exclude", "Mac.java"]] {
+        let (code, stdout, stderr) = run(&root, &[options, &["--cbom", "-"]].concat());
+
+        assert_eq!(code, Some(0), "{stderr}");
+        assert!(stdout.contains("seal/Port.java"), "{options:?}: {stdout}");
+        assert!(!stdout.contains("net/Port.java"), "{options:?}: {stdout}");
+    }
+}
+
+#[test]
+fn a_file_that_declares_no_class_of_its_name_hides_nothing_from_the_gate() {
+    let root = fresh_tree("cli-class-not-beside");
+    fs::write(
+        root.join("Port.java"),
+        "package org.harborline.net;\n\
+         import javax.crypto.*;\n\
+         class Port { Object a() throws Exception { return Cipher.getInstance(\"DES\"); } }\n",
+    )
+    .unwrap();
+    let declared = "class Cipher { static Object getInstance(String name) { return name; } }\n";
+
+    for (beside, code) in [
+        (String::new(), 1),
+        (
+            format!("/*\npackage org.harborline.net;\n{declared}*/\n"),
+            1,
+        ),
+        (format!("package org.harborline.seal;\n{declared}"), 1),
+        (format!("package org.harborline.net;\n{declared}"), 0),
+    ] {
+        fs::write(root.join("Cipher.java"), &beside).unwrap();
+        let (found, _, stderr) = run(&root, &["--fail-on", "weak-now"]);
+        assert_eq!(found, Some(code), "{beside}: {stderr}");
+    }
+}
+
+#[test]
 fn a_reader_that_stops_changes_neither_the_outputs_nor_the_exit_code() {
     let root = gated_tree("cli-closed-pipe");
     let cbom = root.join("out.json");
@@ -1286,6 +1355,62 @@ fn a_file_name_starts_no_line_of_the_log() {
             !text.lines().any(|line| line.trim_start().starts_with("::")),
             "{text}"
         );
+    }
+}
+
+#[test]
+fn a_key_built_from_bytes_is_listed_and_fails_no_gate() {
+    let root = fresh_tree("cli-key-material");
+    let keys = |count: usize| {
+        let key = "new javax.crypto.spec.SecretKeySpec(new byte[8], \"DES\");";
+        format!(
+            "class Keys {{ void a() {{ {} }} }}\n",
+            vec![key; count].join("\n")
+        )
+    };
+    fs::write(root.join("Keys.java"), keys(1)).unwrap();
+    let baseline = baseline_of(&root, "cli-key-material");
+
+    // The key is for a weak algorithm, and the gate passes: only a call
+    // that uses the key would fail it.
+    let (code, stdout, stderr) = run(&root, &["--fail-on", "weak-now"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(
+        stdout,
+        "\
+Found no call to a quantum-vulnerable, weak or unknown algorithm.
+
+Also found: 1 key built from bytes.
+"
+    );
+    let (code, stdout, stderr) = run(&root, &["--sarif", "-"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(sarif_results(&stdout), []);
+
+    let bom: serde_json::Value = serde_json::from_slice(&fs::read(&baseline).unwrap()).unwrap();
+    let components = bom["components"].as_array().unwrap();
+    assert_eq!(components.len(), 1, "{components:?}");
+    assert_eq!(components[0]["name"], "DES key, 64 bits");
+    assert_eq!(
+        components[0]["cryptoProperties"],
+        serde_json::json!({
+            "assetType": "related-crypto-material",
+            "relatedCryptoMaterialProperties": { "type": "secret-key", "size": 64 },
+        })
+    );
+
+    // More keys are not new uses, and fewer leave nothing behind.
+    let gate = [
+        "--fail-on",
+        "weak-now",
+        "--baseline",
+        baseline.to_str().unwrap(),
+    ];
+    for count in [3, 0] {
+        fs::write(root.join("Keys.java"), keys(count)).unwrap();
+        let (code, _, stderr) = run(&root, &gate);
+        assert_eq!(code, Some(0), "{count} keys: {stderr}");
+        assert!(!stderr.contains("no longer has"), "{count} keys: {stderr}");
     }
 }
 
@@ -1465,4 +1590,63 @@ fn past_the_limit_of_github_the_sarif_file_keeps_the_most_urgent_results() {
         results.last(),
         Some(&result("quantum-vulnerable/rsa", 25_000))
     );
+}
+
+#[test]
+fn a_retired_tls_version_fails_the_gate_and_any_other_does_not() {
+    let root = fresh_tree("cli-protocol");
+    let contexts = |names: &[&str]| {
+        let calls: Vec<String> = names
+            .iter()
+            .map(|name| format!("javax.net.ssl.SSLContext.getInstance(\"{name}\");"))
+            .collect();
+        format!(
+            "class Tls {{ void a() throws Exception {{\n{}\n}} }}\n",
+            calls.join("\n")
+        )
+    };
+    fs::write(
+        root.join("Tls.java"),
+        contexts(&["TLS", "TLSv1.3", "SSL", "Default"]),
+    )
+    .unwrap();
+    let baseline = baseline_of(&root, "cli-protocol");
+    let (code, stdout, stderr) = run(&root, &["--fail-on", "quantum-vulnerable"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(
+        stdout,
+        "\
+Found no call to a quantum-vulnerable, weak or unknown algorithm.
+
+Also found: 4 TLS contexts.
+"
+    );
+
+    fs::write(root.join("Tls.java"), contexts(&["TLS", "tlsv1.1"])).unwrap();
+    let (code, stdout, stderr) = run(&root, &["--fail-on", "weak-now"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert_eq!(
+        stdout,
+        "\
+VERDICT   ALGORITHM  USES  FIRST SEEN
+weak-now  TLS 1.1       1  Tls.java:3
+
+Also found: 1 TLS context.
+"
+    );
+    let gate = [
+        "--fail-on",
+        "weak-now",
+        "--baseline",
+        baseline.to_str().unwrap(),
+    ];
+    let (code, _, stderr) = run(&root, &gate);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stderr.contains("Tls.java: TLS 1.1 through SSLContext.getInstance"),
+        "{stderr}"
+    );
+    let (_, stdout, _) = run(&root, &["--sarif", "-"]);
+    let results = sarif_results(&stdout);
+    assert_eq!(results.len(), 1, "{results:?}");
 }

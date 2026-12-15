@@ -14,7 +14,8 @@ use cyclonedx_bom::models::component::{
 };
 use cyclonedx_bom::models::crypto_properties::{
     AlgorithmProperties, CryptoAssetType, CryptoFunction, CryptoMode, CryptoPadding,
-    CryptoPrimitive, CryptoProperties,
+    CryptoPrimitive, CryptoProperties, ProtocolProperties, ProtocolType,
+    RelatedCryptoMaterialProperties, RelatedCryptoMaterialType,
 };
 use cyclonedx_bom::models::dependency::{Dependencies, Dependency};
 use cyclonedx_bom::models::metadata::Metadata;
@@ -23,7 +24,7 @@ use cyclonedx_bom::models::tool::Tools;
 use cyclonedx_bom::validation::Validate;
 use shorline_core::{
     Algorithm, Confidence, Ecosystem, Finding, FindingKind, Function, Library, LineNumber, Mode,
-    Padding, Parameters, Policy, Primitive, RuleId, Verdict,
+    Padding, Parameters, Policy, Primitive, Protocol, RuleId, Verdict,
 };
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -128,7 +129,7 @@ pub enum WriteError {
 /// Findings that name the same algorithm with the same parameters, put to
 /// the same kind of use, become one component. Every place they were seen
 /// is listed as evidence, with the finding's symbol, such as the API that
-/// was called, and the matched source text.
+/// was called, and the matched source text, as the finding has it.
 ///
 /// Each component carries these properties:
 ///
@@ -137,8 +138,25 @@ pub enum WriteError {
 ///   quantum-vulnerable assets only.
 /// - `shorline:confidence`: the highest confidence among the findings. A
 ///   component is as certain as its best evidence: one call that names the
-///   algorithm shows it is in use, whatever weaker sightings join it.
+///   algorithm shows it is in use, whatever weaker sightings join it. So
+///   `default` means every call that names it may run another algorithm.
 /// - `shorline:rule`: one per rule that reported the asset.
+///
+/// Key-material findings, each a key built from bytes, become components
+/// of their own, with the asset type `related-crypto-material` and the
+/// type `secret-key`: one for each algorithm the keys are for, at each
+/// size. Such a component is named after its algorithm, as `AES key`, or
+/// `AES key, 128 bits` where the code shows the size, which is also its
+/// `size`. It carries the same properties as an algorithm, with the
+/// verdict of the algorithm the key is for, and names no component of the
+/// algorithm: the calls that use the key are listed on their own.
+///
+/// Protocol findings become one component for each protocol and version,
+/// with the asset type `protocol`: `TLS 1.2`, with `1.2` as its `version`.
+/// CycloneDX has a type for TLS and none for SSL or DTLS, which are
+/// `other`; SSL with no version is TLS too, as the JDK takes the name.
+/// Such a component carries the same properties as an algorithm. It lists
+/// no algorithm or cipher suite, which the name does not give.
 ///
 /// Dependency findings that name the same library at the same version
 /// become one `library` component, with its package URL as its bom-ref,
@@ -176,9 +194,28 @@ pub fn write_cyclonedx_json(
 /// The name [`write_cyclonedx_json`] gives the asset of `finding`: the
 /// algorithm's name with its parameters, with each line break or tab made
 /// a space, as CycloneDX names hold neither.
+///
+/// A key built from bytes is named as a key, with its size when the
+/// finding has one: `AES key, 128 bits`. A protocol has the name of its
+/// version: `TLS 1.2`.
 #[must_use]
 pub fn asset_name(finding: &Finding) -> String {
-    NormalizedString::new(&finding.variant_name()).to_string()
+    let name = finding.variant_name();
+    let name = if finding.kind == FindingKind::KeyMaterial {
+        key_name(&name, finding.material_bits)
+    } else {
+        name
+    };
+    NormalizedString::new(&name).to_string()
+}
+
+/// The name of the component for keys of the algorithm called
+/// `algorithm`, of `bits` bits when the size is known.
+fn key_name(algorithm: &str, bits: Option<u32>) -> String {
+    match bits {
+        Some(bits) => format!("{algorithm} key, {bits} bits"),
+        None => format!("{algorithm} key"),
+    }
 }
 
 fn build(findings: &[Finding], options: &BomOptions) -> Result<Bom, WriteError> {
@@ -222,6 +259,10 @@ fn build(findings: &[Finding], options: &BomOptions) -> Result<Bom, WriteError> 
 /// What makes two findings the same asset: the algorithm, its parameters,
 /// and the kind of use it is put to.
 type AssetKey<'a> = (Option<&'a Algorithm>, &'a Parameters, Option<Primitive>);
+
+/// What makes two key-material findings the same asset: the algorithm the
+/// key is for, its parameters, and the key's size in bits.
+type KeyKey<'a> = (Option<&'a Algorithm>, &'a Parameters, Option<u32>);
 
 /// What makes two dependency findings the same library: its coordinates
 /// and version.
@@ -271,6 +312,8 @@ fn collect_assets(
     policy: &Policy,
 ) -> Result<Vec<(String, Component)>, WriteError> {
     let mut groups: BTreeMap<AssetKey<'_>, Sightings<'_>> = BTreeMap::new();
+    let mut keys: BTreeMap<KeyKey<'_>, Sightings<'_>> = BTreeMap::new();
+    let mut protocols: BTreeMap<Option<&Protocol>, Sightings<'_>> = BTreeMap::new();
     let mut libraries: BTreeMap<LibraryKey<'_>, (&Library, Sightings<'_>)> = BTreeMap::new();
     for finding in findings {
         match finding.kind {
@@ -281,6 +324,21 @@ fn collect_assets(
                         &finding.parameters,
                         finding.resolved_primitive(),
                     ))
+                    .or_default()
+                    .add(finding);
+            }
+            FindingKind::KeyMaterial => {
+                keys.entry((
+                    finding.algorithm.as_ref(),
+                    &finding.parameters,
+                    finding.material_bits,
+                ))
+                .or_default()
+                .add(finding);
+            }
+            FindingKind::Protocol => {
+                protocols
+                    .entry(finding.protocol.as_ref())
                     .or_default()
                     .add(finding);
             }
@@ -315,39 +373,15 @@ fn collect_assets(
     let mut used_refs = BTreeSet::new();
     let mut assets: Vec<(String, Component)> = groups
         .into_iter()
-        .map(|((algorithm, parameters, primitive), sightings)| {
-            let name = algorithm.map_or_else(
-                || "unknown".to_owned(),
-                |algorithm| algorithm.variant_name(parameters),
-            );
-            // A use that is not the algorithm's usual one goes into the
-            // reference, so the reference of an asset does not depend on
-            // which other assets the scan found.
-            let usual = algorithm.and_then(|algorithm| algorithm.default_primitive(parameters));
-            let ref_name = match primitive {
-                Some(primitive) if Some(primitive) != usual => format!("{name}-{primitive}"),
-                _ => name.clone(),
-            };
-            let bom_ref = unique_ref(&ref_name, &mut used_refs);
-            let verdict = policy.verdict(algorithm, parameters);
-            let mut component = Component::new(
-                Classification::CryptographicAsset,
-                &name,
-                "",
-                Some(bom_ref.clone()),
-            );
-            component.version = None;
-            component.crypto_properties = Some(crypto_properties(
-                algorithm,
-                parameters,
-                primitive,
-                &sightings.functions,
-            ));
-            component.properties = Some(properties(Some(verdict), &sightings));
-            component.evidence = Some(evidence(sightings.occurrences));
-            (bom_ref, component)
-        })
+        .map(|(asset, sightings)| algorithm_component(asset, sightings, policy, &mut used_refs))
         .collect();
+    assets.extend(
+        keys.into_iter()
+            .map(|(key, sightings)| key_component(key, sightings, policy, &mut used_refs)),
+    );
+    assets.extend(protocols.into_iter().map(|(protocol, sightings)| {
+        protocol_component(protocol, sightings, policy, &mut used_refs)
+    }));
     assets.extend(
         libraries
             .into_values()
@@ -355,6 +389,106 @@ fn collect_assets(
     );
     assets.sort_by(|(left, _), (right, _)| left.cmp(right));
     Ok(assets)
+}
+
+/// The component of one algorithm at one set of parameters, put to one kind
+/// of use, with the verdict `policy` gives it.
+fn algorithm_component(
+    (algorithm, parameters, primitive): AssetKey<'_>,
+    sightings: Sightings<'_>,
+    policy: &Policy,
+    used_refs: &mut BTreeSet<String>,
+) -> (String, Component) {
+    let name = algorithm.map_or_else(
+        || "unknown".to_owned(),
+        |algorithm| algorithm.variant_name(parameters),
+    );
+    // A use that is not the algorithm's usual one goes into the
+    // reference, so the reference of an asset does not depend on
+    // which other assets the scan found.
+    let usual = algorithm.and_then(|algorithm| algorithm.default_primitive(parameters));
+    let ref_name = match primitive {
+        Some(primitive) if Some(primitive) != usual => format!("{name}-{primitive}"),
+        _ => name.clone(),
+    };
+    let bom_ref = unique_ref(ALGORITHM_REFS, &ref_name, used_refs);
+    let verdict = policy.verdict(algorithm, parameters);
+    let mut component = Component::new(
+        Classification::CryptographicAsset,
+        &name,
+        "",
+        Some(bom_ref.clone()),
+    );
+    component.version = None;
+    component.crypto_properties = Some(crypto_properties(
+        algorithm,
+        parameters,
+        primitive,
+        &sightings.functions,
+    ));
+    component.properties = Some(properties(Some(verdict), &sightings));
+    component.evidence = Some(evidence(sightings.occurrences));
+    (bom_ref, component)
+}
+
+/// The component of the keys built from bytes for one algorithm at one
+/// size, with the verdict `policy` gives that algorithm.
+fn key_component(
+    (algorithm, parameters, bits): KeyKey<'_>,
+    sightings: Sightings<'_>,
+    policy: &Policy,
+    used_refs: &mut BTreeSet<String>,
+) -> (String, Component) {
+    let algorithm_name = algorithm.map_or_else(
+        || "unknown".to_owned(),
+        |algorithm| algorithm.variant_name(parameters),
+    );
+    // The size is spelled out, so that it cannot read as part of a name
+    // that holds a number, as `AES-128` does.
+    let ref_name = match bits {
+        Some(bits) => format!("{algorithm_name}-{bits}-bits"),
+        None => algorithm_name.clone(),
+    };
+    let bom_ref = unique_ref(KEY_REFS, &ref_name, used_refs);
+    let mut component = Component::new(
+        Classification::CryptographicAsset,
+        &key_name(&algorithm_name, bits),
+        "",
+        Some(bom_ref.clone()),
+    );
+    component.version = None;
+    component.crypto_properties = Some(key_properties(bits));
+    let verdict = policy.verdict(algorithm, parameters);
+    component.properties = Some(properties(Some(verdict), &sightings));
+    component.evidence = Some(evidence(sightings.occurrences));
+    (bom_ref, component)
+}
+
+/// The component of one protocol at one version, with the verdict `policy`
+/// gives it; `None` is for the calls whose protocol could not be read.
+fn protocol_component(
+    protocol: Option<&Protocol>,
+    sightings: Sightings<'_>,
+    policy: &Policy,
+    used_refs: &mut BTreeSet<String>,
+) -> (String, Component) {
+    let (name, ref_name) = match protocol {
+        Some(protocol) => (protocol.to_string(), protocol.to_string()),
+        None => ("unknown protocol".to_owned(), "unknown".to_owned()),
+    };
+    let bom_ref = unique_ref(PROTOCOL_REFS, &ref_name, used_refs);
+    let mut component = Component::new(
+        Classification::CryptographicAsset,
+        &name,
+        "",
+        Some(bom_ref.clone()),
+    );
+    component.version = None;
+    component.crypto_properties = Some(protocol_properties(protocol));
+    let verdict = policy.protocol_verdict(protocol);
+    component.properties = Some(properties(Some(verdict), &sightings));
+    component.evidence = Some(evidence(sightings.occurrences));
+    (bom_ref, component)
 }
 
 /// The component of one library at one version; its package URL is its
@@ -379,7 +513,17 @@ fn library_component(library: &Library, sightings: Sightings<'_>) -> (String, Co
     (purl, component)
 }
 
-/// A bom-ref for the asset called `name` that no earlier asset holds.
+/// What the bom-ref of every algorithm starts with.
+const ALGORITHM_REFS: &str = "crypto/algorithm/";
+
+/// What the bom-ref of every key starts with.
+const KEY_REFS: &str = "crypto/key/";
+
+/// What the bom-ref of every protocol starts with.
+const PROTOCOL_REFS: &str = "crypto/protocol/";
+
+/// A bom-ref for the asset called `name`, starting with `prefix`, that no
+/// earlier asset holds.
 ///
 /// Two assets can still come to one reference: an analyzer may report a
 /// family, mode or padding this model has a value for as free-form text
@@ -388,8 +532,8 @@ fn library_component(library: &Library, sightings: Sightings<'_>) -> (String, Co
 /// that differ only in punctuation or case shorten to the same text. A
 /// duplicate bom-ref would make the document invalid, so later ones take
 /// a numeric suffix.
-fn unique_ref(name: &str, used: &mut BTreeSet<String>) -> String {
-    let base = format!("crypto/algorithm/{}", slug(name));
+fn unique_ref(prefix: &str, name: &str, used: &mut BTreeSet<String>) -> String {
+    let base = format!("{prefix}{}", slug(name));
     let mut candidate = base.clone();
     let mut suffix = 1_u32;
     while !used.insert(candidate.clone()) {
@@ -522,6 +666,55 @@ fn crypto_properties(
     }
 }
 
+/// What CycloneDX records of a key built from bytes: that it is a secret
+/// key, and its size in bits when the code shows it.
+fn key_properties(bits: Option<u32>) -> CryptoProperties {
+    CryptoProperties {
+        asset_type: CryptoAssetType::RelatedCryptoMaterial,
+        algorithm_properties: None,
+        certificate_properties: None,
+        related_crypto_material_properties: Some(RelatedCryptoMaterialProperties {
+            material_type: Some(RelatedCryptoMaterialType::SecretKey),
+            size: bits.map(i64::from),
+            ..RelatedCryptoMaterialProperties::default()
+        }),
+        protocol_properties: None,
+        oid: None,
+    }
+}
+
+/// What CycloneDX records of a protocol: its type, and its version when
+/// the name gives one.
+fn protocol_properties(protocol: Option<&Protocol>) -> CryptoProperties {
+    let protocol_type = match protocol {
+        // The JDK takes `SSL` for TLS.
+        Some(
+            Protocol::Ssl
+            | Protocol::Tls
+            | Protocol::Tls10
+            | Protocol::Tls11
+            | Protocol::Tls12
+            | Protocol::Tls13,
+        ) => ProtocolType::Tls,
+        // SSL and DTLS versions, which CycloneDX has no type for, another
+        // name, or a protocol added after this writer.
+        Some(_) => ProtocolType::Other,
+        None => ProtocolType::Unknown,
+    };
+    CryptoProperties {
+        asset_type: CryptoAssetType::Protocol,
+        algorithm_properties: None,
+        certificate_properties: None,
+        related_crypto_material_properties: None,
+        protocol_properties: Some(ProtocolProperties {
+            protocol_type: Some(protocol_type),
+            version: protocol.and_then(Protocol::version).map(str::to_owned),
+            ..ProtocolProperties::default()
+        }),
+        oid: None,
+    }
+}
+
 fn mode(mode: &Mode) -> CryptoMode {
     match mode {
         Mode::Cbc => CryptoMode::Cbc,
@@ -631,15 +824,15 @@ mod tests {
     fn a_name_taken_twice_gets_a_numbered_ref() {
         let mut used = BTreeSet::new();
         assert_eq!(
-            unique_ref("RSA-2048", &mut used),
+            unique_ref(ALGORITHM_REFS, "RSA-2048", &mut used),
             "crypto/algorithm/rsa-2048"
         );
         assert_eq!(
-            unique_ref("rsa 2048", &mut used),
+            unique_ref(ALGORITHM_REFS, "rsa 2048", &mut used),
             "crypto/algorithm/rsa-2048-2"
         );
         assert_eq!(
-            unique_ref("RSA_2048", &mut used),
+            unique_ref(ALGORITHM_REFS, "RSA_2048", &mut used),
             "crypto/algorithm/rsa-2048-3"
         );
     }

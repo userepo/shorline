@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use shorline_cbom::{BomOptions, WriteError, asset_name, write_cyclonedx_json};
 use shorline_core::{
     Algorithm, Confidence, Digest, Finding, FindingKind, Function, Library, LineNumber, Location,
-    Mode, Padding, Parameters, Policy, Primitive, RuleId,
+    Mode, Padding, Parameters, Policy, Primitive, Protocol, RuleId,
 };
 
 fn finding(rule: &str, path: &str, line: u32, algorithm: Option<Algorithm>) -> Finding {
@@ -261,12 +261,17 @@ fn an_asset_records_its_highest_confidence_and_each_rule_once() {
         at(Confidence::High, "java/jca/mac", "B.java", 2),
         at(Confidence::Medium, "java/jca/cipher", "C.java", 3),
         at(Confidence::Low, "java/jca/cipher", "D.java", 4),
+        at(Confidence::Default, "java/jca/cipher", "E.java", 5),
     ];
 
     let component = component(&findings);
 
     assert_eq!(property(&component, "shorline:confidence"), ["high"]);
-    for (weaker, expected) in [(Confidence::Medium, "medium"), (Confidence::Low, "low")] {
+    for (weaker, expected) in [
+        (Confidence::Default, "default"),
+        (Confidence::Medium, "medium"),
+        (Confidence::Low, "low"),
+    ] {
         let others = [
             at(Confidence::Low, "java/jca/cipher", "A.java", 1),
             at(weaker, "java/jca/cipher", "B.java", 2),
@@ -284,7 +289,7 @@ fn an_asset_records_its_highest_confidence_and_each_rule_once() {
             .as_array()
             .unwrap()
             .len(),
-        4
+        5
     );
 }
 
@@ -755,4 +760,277 @@ fn asset_name_is_the_name_of_the_component() {
         assert_eq!(written["name"], asset_name(&finding).as_str());
     }
     assert_eq!(asset_name(&finding("r", "A.java", 1, None)), "unknown");
+}
+
+/// A key built from bytes for `algorithm`, of `bits` bits when given.
+fn key(line: u32, algorithm: Option<Algorithm>, bits: Option<u32>) -> Finding {
+    let mut key = finding("java/jca/secret-key-spec", "src/Keys.java", line, algorithm)
+        .with_symbol("new SecretKeySpec");
+    key.kind = FindingKind::KeyMaterial;
+    match bits {
+        Some(bits) => key.with_material_bits(bits),
+        None => key,
+    }
+}
+
+#[test]
+fn keys_are_secret_key_components_by_algorithm_and_size() {
+    let call = finding("java/jca/cipher", "src/Keys.java", 3, Some(Algorithm::Aes));
+    let findings = [
+        key(5, Some(Algorithm::Aes), Some(128)),
+        key(9, Some(Algorithm::Aes), Some(128)),
+        key(12, Some(Algorithm::Aes), Some(256)),
+        key(15, Some(Algorithm::Aes), None),
+        key(18, Some(Algorithm::Des), Some(64)),
+        key(21, None, None),
+        call,
+    ];
+
+    let components = components(&findings, &BomOptions::default());
+
+    let summary: Vec<(&str, &str, Value, usize)> = components
+        .iter()
+        .map(|component| {
+            (
+                component["bom-ref"].as_str().unwrap(),
+                component["name"].as_str().unwrap(),
+                component["cryptoProperties"].clone(),
+                component["evidence"]["occurrences"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+            )
+        })
+        .collect();
+    let secret_key = |size: Option<u32>| {
+        let mut properties = json!({ "type": "secret-key" });
+        if let Some(size) = size {
+            properties["size"] = json!(size);
+        }
+        json!({
+            "assetType": "related-crypto-material",
+            "relatedCryptoMaterialProperties": properties,
+        })
+    };
+    assert_eq!(
+        summary,
+        [
+            // The call's algorithm is a component of its own, apart from the keys.
+            (
+                "crypto/algorithm/aes",
+                "AES",
+                json!({
+                    "assetType": "algorithm",
+                    "algorithmProperties": { "primitive": "block-cipher" },
+                }),
+                1
+            ),
+            ("crypto/key/aes", "AES key", secret_key(None), 1),
+            (
+                "crypto/key/aes-128-bits",
+                "AES key, 128 bits",
+                secret_key(Some(128)),
+                2
+            ),
+            (
+                "crypto/key/aes-256-bits",
+                "AES key, 256 bits",
+                secret_key(Some(256)),
+                1
+            ),
+            (
+                "crypto/key/des-64-bits",
+                "DES key, 64 bits",
+                secret_key(Some(64)),
+                1
+            ),
+            ("crypto/key/unknown", "unknown key", secret_key(None), 1),
+        ]
+    );
+    // A key has the verdict of the algorithm it is for.
+    let verdicts: Vec<String> = components
+        .iter()
+        .flat_map(|component| property(component, "shorline:verdict"))
+        .collect();
+    assert_eq!(
+        verdicts,
+        ["fine", "fine", "fine", "fine", "weak-now", "unknown"]
+    );
+    let aes_128 = &components[2];
+    assert_eq!(property(aes_128, "shorline:confidence"), ["high"]);
+    assert_eq!(
+        property(aes_128, "shorline:rule"),
+        ["java/jca/secret-key-spec"]
+    );
+    assert_eq!(
+        aes_128["evidence"]["occurrences"][0],
+        json!({ "location": "src/Keys.java", "line": 5, "symbol": "new SecretKeySpec" })
+    );
+}
+
+#[test]
+fn every_asset_hangs_off_the_application_keys_too() {
+    let findings = [key(5, Some(Algorithm::Aes), Some(128))];
+    let document: Value = serde_json::from_str(&render(&findings, &BomOptions::default())).unwrap();
+    assert_eq!(
+        document["dependencies"],
+        json!([{ "ref": "root-component", "dependsOn": ["crypto/key/aes-128-bits"] }])
+    );
+}
+
+#[test]
+fn the_reference_of_a_key_does_not_depend_on_the_other_keys() {
+    // A name that holds a number, and a size that reads the same.
+    let named = || {
+        let mut key = key(1, Some(Algorithm::Aes), None);
+        key.parameters = Parameters::default().with_key_size(128);
+        key
+    };
+    let sized = || key(2, Some(Algorithm::Aes), Some(128));
+    let refs = |findings: &[Finding]| -> Vec<String> {
+        components(findings, &BomOptions::default())
+            .iter()
+            .map(|component| component["bom-ref"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    assert_eq!(refs(&[named()]), ["crypto/key/aes-128"]);
+    assert_eq!(refs(&[sized()]), ["crypto/key/aes-128-bits"]);
+    assert_eq!(
+        refs(&[named(), sized()]),
+        ["crypto/key/aes-128", "crypto/key/aes-128-bits"]
+    );
+}
+
+#[test]
+fn asset_name_names_a_key_as_its_component_does() {
+    for key in [
+        key(1, Some(Algorithm::Aes), Some(128)),
+        key(1, Some(Algorithm::Hmac), None),
+        key(1, None, Some(256)),
+    ] {
+        let written = component(std::slice::from_ref(&key));
+        assert_eq!(written["name"], asset_name(&key).as_str());
+    }
+    assert_eq!(
+        asset_name(&key(1, None, Some(256))),
+        "unknown key, 256 bits"
+    );
+}
+
+/// A call that selects `protocol`, or one whose name could not be read.
+fn context(line: u32, protocol: Option<Protocol>) -> Finding {
+    let mut context = finding("java/jsse/ssl-context", "src/Tls.java", line, None)
+        .with_symbol("SSLContext.getInstance");
+    context.kind = FindingKind::Protocol;
+    context.protocol = protocol;
+    context
+}
+
+#[test]
+fn a_protocol_is_a_component_with_its_type_and_version() {
+    let findings = [
+        context(3, Some(Protocol::Tls11)),
+        context(4, Some(Protocol::Tls11)),
+        context(5, Some(Protocol::Tls)),
+        context(6, Some(Protocol::Ssl)),
+        context(7, Some(Protocol::Ssl3)),
+        context(8, Some(Protocol::Dtls12)),
+        context(9, Some(Protocol::Other("GMTLS".to_owned()))),
+        context(10, None),
+        // An algorithm that could not be read is another asset.
+        finding("java/jca/cipher", "src/Tls.java", 11, None),
+    ];
+
+    let components = components(&findings, &BomOptions::default());
+
+    let summary: Vec<(&str, &str, Value, String)> = components
+        .iter()
+        .map(|component| {
+            (
+                component["bom-ref"].as_str().unwrap(),
+                component["name"].as_str().unwrap(),
+                component["cryptoProperties"]["protocolProperties"].clone(),
+                property(component, "shorline:verdict").concat(),
+            )
+        })
+        .collect();
+    let unknown = || "unknown".to_owned();
+    let weak = || "weak-now".to_owned();
+    assert_eq!(
+        summary,
+        [
+            (
+                "crypto/algorithm/unknown",
+                "unknown",
+                Value::Null,
+                unknown()
+            ),
+            (
+                "crypto/protocol/dtls-1-2",
+                "DTLS 1.2",
+                json!({ "type": "other", "version": "1.2" }),
+                unknown()
+            ),
+            (
+                "crypto/protocol/gmtls",
+                "GMTLS",
+                json!({ "type": "other" }),
+                unknown()
+            ),
+            (
+                "crypto/protocol/ssl",
+                "SSL",
+                json!({ "type": "tls" }),
+                unknown()
+            ),
+            (
+                "crypto/protocol/ssl-3-0",
+                "SSL 3.0",
+                json!({ "type": "other", "version": "3.0" }),
+                weak()
+            ),
+            (
+                "crypto/protocol/tls",
+                "TLS",
+                json!({ "type": "tls" }),
+                unknown()
+            ),
+            (
+                "crypto/protocol/tls-1-1",
+                "TLS 1.1",
+                json!({ "type": "tls", "version": "1.1" }),
+                weak()
+            ),
+            (
+                "crypto/protocol/unknown",
+                "unknown protocol",
+                json!({ "type": "unknown" }),
+                unknown()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_protocol_lists_every_call_that_selects_it() {
+    let findings = [
+        context(3, Some(Protocol::Tls11)),
+        context(4, Some(Protocol::Tls11)),
+    ];
+    let retired = component(&findings);
+    assert_eq!(retired["cryptoProperties"]["assetType"], "protocol");
+    assert_eq!(
+        property(&retired, "shorline:rule"),
+        ["java/jsse/ssl-context"]
+    );
+    assert_eq!(
+        retired["evidence"]["occurrences"],
+        json!([
+            { "location": "src/Tls.java", "line": 3, "symbol": "SSLContext.getInstance" },
+            { "location": "src/Tls.java", "line": 4, "symbol": "SSLContext.getInstance" },
+        ])
+    );
+    assert_eq!(asset_name(&findings[0]), "TLS 1.1");
+    assert_eq!(asset_name(&context(5, None)), "unknown protocol");
 }

@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use crate::algorithm::{Algorithm, Function, Parameters, Primitive};
 use crate::library::Library;
+use crate::protocol::Protocol;
 
 /// Identifies the rule that produced a finding, such as `java/jca/signature`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -108,9 +109,9 @@ impl fmt::Display for Location {
     }
 }
 
-/// What an analyzer saw: a call that selects an algorithm in source, a
-/// constant that holds an algorithm's name, or a library that implements
-/// one in a build file.
+/// What an analyzer saw: a call that selects an algorithm or a protocol in
+/// source, a constant that holds an algorithm's name, a key built from
+/// bytes, or a library that implements an algorithm in a build file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[non_exhaustive]
 pub enum FindingKind {
@@ -120,6 +121,15 @@ pub enum FindingKind {
     /// A constant in source code whose value is an algorithm's name, with
     /// no call seen to use it.
     NameConstant,
+    /// A key built in source code from bytes and the name of the algorithm
+    /// it is for, such as `new SecretKeySpec(bytes, "AES")`.
+    ///
+    /// It is inventory: the call that uses the key is the use of the
+    /// algorithm.
+    KeyMaterial,
+    /// A call in source code that selects a protocol, such as
+    /// `SSLContext.getInstance("TLSv1.2")`.
+    Protocol,
     /// A declared dependency known to implement cryptography.
     Dependency,
 }
@@ -129,6 +139,8 @@ impl fmt::Display for FindingKind {
         f.write_str(match self {
             Self::SourceCall => "source-call",
             Self::NameConstant => "name-constant",
+            Self::KeyMaterial => "key-material",
+            Self::Protocol => "protocol",
             Self::Dependency => "dependency",
         })
     }
@@ -143,10 +155,17 @@ pub enum Confidence {
     /// Only a name was seen, and no call that uses it: a constant that
     /// holds an algorithm's name, or a dependency that can do cryptography.
     Low,
-    /// A cryptographic call was seen, but its algorithm could not be resolved.
+    /// A cryptographic call, or a key built from bytes, was seen, but its
+    /// algorithm could not be resolved.
     Medium,
-    /// The algorithm is named by a literal, by a constant or a local
-    /// variable the same file sets once, or by the class the code uses,
+    /// The file shows the algorithm's name at the call, but the call can
+    /// also get a name the file does not show: from a caller, a setter, or
+    /// a value read at run time. Examples are a fallback, a value a field
+    /// is given, and one side of a `?:` whose other side comes from
+    /// elsewhere.
+    Default,
+    /// The algorithm is named by a literal, by a name of the same file
+    /// whose values are all known there, or by the class the code uses,
     /// such as `ECGenParameterSpec`.
     High,
 }
@@ -156,6 +175,7 @@ impl fmt::Display for Confidence {
         f.write_str(match self {
             Self::Low => "low",
             Self::Medium => "medium",
+            Self::Default => "default",
             Self::High => "high",
         })
     }
@@ -191,10 +211,22 @@ pub struct Finding {
     /// How sure the analyzer is.
     pub confidence: Confidence,
     /// The matched source text, when the analyzer captured it.
+    ///
+    /// The analyzer leaves out the parts that can hold a secret, such as
+    /// the bytes of a key, since reports are passed on to others.
     pub snippet: Option<String>,
     /// The library a build file declares; set on [`FindingKind::Dependency`]
     /// findings, which name no algorithm.
     pub library: Option<Library>,
+    /// The size of the key in bits; set on a [`FindingKind::KeyMaterial`]
+    /// finding whose code shows how many bytes the key is built from.
+    ///
+    /// It is the size of those bytes, and says nothing new about the
+    /// algorithm: a verdict does not depend on it.
+    pub material_bits: Option<u32>,
+    /// The protocol a [`FindingKind::Protocol`] finding names; `None` when
+    /// it could not be resolved. Such a finding names no algorithm.
+    pub protocol: Option<Protocol>,
 }
 
 impl Finding {
@@ -218,6 +250,8 @@ impl Finding {
             confidence,
             snippet: None,
             library: None,
+            material_bits: None,
+            protocol: None,
         }
     }
 
@@ -270,10 +304,33 @@ impl Finding {
         self
     }
 
+    /// The same finding, with the size in bits of the key it builds.
+    #[must_use]
+    pub fn with_material_bits(mut self, bits: u32) -> Self {
+        self.material_bits = Some(bits);
+        self
+    }
+
+    /// The same finding, naming the protocol the call selects.
+    #[must_use]
+    pub fn with_protocol(mut self, protocol: Protocol) -> Self {
+        self.protocol = Some(protocol);
+        self
+    }
+
     /// The algorithm's [variant name](Algorithm::variant_name) at this
     /// finding's parameters; `unknown` when the algorithm is unresolved.
+    ///
+    /// A [`FindingKind::Protocol`] finding gives the protocol's name, or
+    /// `unknown protocol`.
     #[must_use]
     pub fn variant_name(&self) -> String {
+        if self.kind == FindingKind::Protocol {
+            return self
+                .protocol
+                .as_ref()
+                .map_or_else(|| "unknown protocol".to_owned(), Protocol::to_string);
+        }
         self.algorithm.as_ref().map_or_else(
             || "unknown".to_owned(),
             |algorithm| algorithm.variant_name(&self.parameters),
@@ -359,6 +416,7 @@ mod tests {
     #[test]
     fn confidence_orders_from_least_to_most_sure() {
         assert!(Confidence::Low < Confidence::Medium);
-        assert!(Confidence::Medium < Confidence::High);
+        assert!(Confidence::Medium < Confidence::Default);
+        assert!(Confidence::Default < Confidence::High);
     }
 }

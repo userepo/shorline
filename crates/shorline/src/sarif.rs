@@ -10,7 +10,9 @@ use std::fmt::Write;
 use std::path::Path;
 
 use serde::Serialize;
-use shorline_core::{Algorithm, Concern, Finding, FindingKind, LineNumber, Policy, Verdict};
+use shorline_core::{
+    Algorithm, Concern, Confidence, Finding, FindingKind, LineNumber, Policy, Verdict,
+};
 
 use crate::report::shown_algorithm;
 
@@ -41,13 +43,13 @@ pub(crate) fn sarif(
     let mut seen = BTreeSet::new();
     let mut results = Vec::new();
     for finding in findings {
-        if finding.kind != FindingKind::SourceCall {
+        if !matches!(
+            finding.kind,
+            FindingKind::SourceCall | FindingKind::Protocol
+        ) {
             continue;
         }
-        let Some(algorithm) = &finding.algorithm else {
-            continue;
-        };
-        let Some(concern) = policy.concern(algorithm, &finding.parameters) else {
+        let Some(concern) = policy.concern_of(finding) else {
             continue;
         };
         let Some(rule_index) = rule_index(&concern) else {
@@ -66,7 +68,7 @@ pub(crate) fn sarif(
             rule_index,
             level: level(verdict),
             message: Text {
-                text: message(&name, algorithm, &concern, policy),
+                text: message(&name, finding, &concern, policy),
             },
             locations: [Location {
                 physical_location: PhysicalLocation {
@@ -154,12 +156,36 @@ fn uri(prefix: &str, path: &str) -> String {
     uri
 }
 
-/// What a result says: the algorithm as the scan names it, and what is
-/// wrong with it.
-fn message(name: &str, algorithm: &Algorithm, concern: &Concern, policy: &Policy) -> String {
+/// What a result says: the algorithm or protocol as the scan names it,
+/// what is wrong with it, and whether it is a default.
+///
+/// The cause is named where the name alone does not say it: a scheme
+/// built on a weak hash or cipher, and a cipher keyed from a password,
+/// whose name gives a hash too.
+fn message(name: &str, finding: &Finding, concern: &Concern, policy: &Policy) -> String {
+    let (problem, other) = if let Concern::RetiredProtocol(protocol) = concern {
+        // Only a version this model knows is retired, so the name holds no
+        // text from the code.
+        let problem = format!("{protocol} is weak now: this version is retired.");
+        (problem, "version")
+    } else {
+        (problem(name, finding, concern, policy), "algorithm")
+    };
+    if finding.confidence == Confidence::Default {
+        format!("{problem} It is a default: code elsewhere can pick another {other}.")
+    } else {
+        problem
+    }
+}
+
+/// The algorithm as the scan names it, and what is wrong with it.
+fn problem(name: &str, finding: &Finding, concern: &Concern, policy: &Policy) -> String {
+    let algorithm = finding.algorithm.as_ref();
     let name = shown_name(name, algorithm);
     match concern {
-        Concern::Weak(cause) if cause != algorithm => {
+        Concern::Weak(cause)
+            if Some(cause) != algorithm || finding.parameters.derivation.is_some() =>
+        {
             format!("{name} is weak now: it uses {cause}.")
         }
         Concern::ShortKey => format!(
@@ -181,17 +207,17 @@ fn message(name: &str, algorithm: &Algorithm, concern: &Concern, policy: &Policy
 /// with anything but letters, digits, `-`, `_`, `/`, `.` and `+` gives way
 /// to the family's own name, which says less and holds no text from the
 /// code.
-fn shown_name(name: &str, algorithm: &Algorithm) -> String {
+fn shown_name(name: &str, algorithm: Option<&Algorithm>) -> String {
     let plain = |character: char| {
         character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '/' | '.' | '+')
     };
     if name.chars().all(plain) {
-        shown_algorithm(name)
-    } else if matches!(algorithm, Algorithm::Other(_)) {
+        return shown_algorithm(name);
+    }
+    match algorithm {
         // The family's name is the code's text too.
-        "This algorithm".to_owned()
-    } else {
-        algorithm.to_string()
+        Some(Algorithm::Other(_)) | None => "This algorithm".to_owned(),
+        Some(algorithm) => algorithm.to_string(),
     }
 }
 
@@ -213,6 +239,7 @@ fn rule_index(concern: &Concern) -> Option<usize> {
 fn rule_id(concern: &Concern) -> Option<&'static str> {
     Some(match concern {
         Concern::ShortKey => "weak-now/short-key",
+        Concern::RetiredProtocol(_) => "weak-now/retired-tls",
         Concern::Weak(algorithm) => match algorithm {
             Algorithm::Md2 => "weak-now/md2",
             Algorithm::Md4 => "weak-now/md4",
@@ -259,7 +286,7 @@ enum Use {
 #[derive(Debug)]
 struct RuleText {
     id: &'static str,
-    /// The algorithm, as the rule's title names it.
+    /// The algorithm or protocol, as the rule's title names it.
     subject: &'static str,
     kind: Kind,
 }
@@ -301,7 +328,9 @@ const fn quantum(
 }
 
 const HASH_INSTEAD: &str = "Use SHA-256, SHA-384, SHA-512 or SHA-3.";
-const CIPHER_INSTEAD: &str = "Use AES in GCM mode, or ChaCha20-Poly1305.";
+const CIPHER_INSTEAD: &str = "Use AES in GCM mode, or ChaCha20-Poly1305. For a key from a \
+                              password, derive it with PBKDF2, as \
+                              PBEWithHmacSHA256AndAES_256 does.";
 
 /// Every rule, in the order the document lists them. A rule's place here
 /// is its `ruleIndex`.
@@ -370,6 +399,16 @@ const RULES: &[RuleText] = &[
          Diffie-Hellman, MQV, DHIES and ElGamal.",
         "Use a key of at least {bits} bits now. These algorithms are also quantum-vulnerable, so \
          plan the move to ML-KEM (FIPS 203), ML-DSA (FIPS 204) or SLH-DSA (FIPS 205).",
+    ),
+    weak(
+        "weak-now/retired-tls",
+        "A retired SSL or TLS version",
+        "SSL 2.0, SSL 3.0, TLS 1.0, TLS 1.1 and DTLS 1.0 are retired: RFC 6176, RFC 7568 and RFC \
+         8996 forbid them. Current JDKs turn them off, so a client that asks for one may not \
+         connect at all. A server made with a name those JDKs still accept is not limited by \
+         it: it runs TLS 1.3 and TLS 1.2 all the same, or DTLS 1.2 over datagrams.",
+        "Ask for TLS, which gives TLS 1.3 and TLS 1.2 in current JDKs, or for TLSv1.3 by name. \
+         For datagrams, ask for DTLS.",
     ),
     quantum("quantum-vulnerable/rsa", "RSA", "", Use::Both),
     quantum("quantum-vulnerable/dsa", "DSA", "", Use::Signatures),
@@ -656,7 +695,7 @@ struct ResultProperties {
 #[cfg(test)]
 mod tests {
     use serde_json::Value;
-    use shorline_core::{Confidence, Digest, Library, Location, Parameters, RuleId};
+    use shorline_core::{Digest, KeyDerivation, Library, Location, Parameters, Protocol, RuleId};
 
     use super::*;
 
@@ -734,11 +773,20 @@ mod tests {
                 reached.insert(rule.id);
             }
         }
+        for protocol in Protocol::known() {
+            if let Some(concern) = policy.protocol_concern(&protocol) {
+                let rule = &RULES[rule_index(&concern).unwrap()];
+                assert_eq!(rule.verdict(), concern.verdict(), "{protocol}");
+                // The rule's text names every version it reports.
+                assert!(rule.background()[0].contains(&protocol.to_string()));
+                reached.insert(rule.id);
+            }
+        }
         // No rule is listed that nothing can report, and none twice.
         let listed: BTreeSet<&str> = RULES.iter().map(|rule| rule.id).collect();
         assert_eq!(reached, listed);
         assert_eq!(listed.len(), RULES.len());
-        assert_eq!(RULES.len(), 23);
+        assert_eq!(RULES.len(), 24);
     }
 
     #[test]
@@ -859,12 +907,14 @@ mod tests {
             call(Algorithm::Other("Blowfish".to_owned()), plain(), 3),
             finding(FindingKind::SourceCall, "src/Keys.java", 4),
             finding(FindingKind::NameConstant, "src/Names.java", 5).with_algorithm(Algorithm::Des),
+            // A key for a weak algorithm: the call that uses it alerts.
+            finding(FindingKind::KeyMaterial, "src/Keys.java", 6).with_algorithm(Algorithm::Des),
             library,
         ];
         let run = run(&findings);
         assert_eq!(run["results"], serde_json::json!([]));
         // The rules are listed all the same, so a rule keeps its place.
-        assert_eq!(run["tool"]["driver"]["rules"].as_array().unwrap().len(), 23);
+        assert_eq!(run["tool"]["driver"]["rules"].as_array().unwrap().len(), 24);
         assert_eq!(run["tool"]["driver"]["name"], "Shorline");
         assert_eq!(
             run["tool"]["driver"]["semanticVersion"],
@@ -904,7 +954,7 @@ mod tests {
                 "{id}"
             );
         }
-        let rsa = &run["tool"]["driver"]["rules"][9];
+        let rsa = &run["tool"]["driver"]["rules"][10];
         assert_eq!(rsa["id"], "quantum-vulnerable/rsa");
         assert_eq!(rsa["name"], "RSA is quantum-vulnerable");
         assert_eq!(
@@ -918,7 +968,7 @@ mod tests {
              ML-DSA (FIPS 204) or SLH-DSA (FIPS 205) for signatures."
         );
         // Nothing signed today is at risk from a recording.
-        let ecdsa = &run["tool"]["driver"]["rules"][16];
+        let ecdsa = &run["tool"]["driver"]["rules"][17];
         assert_eq!(ecdsa["id"], "quantum-vulnerable/ecdsa");
         assert!(!text_of(&ecdsa["help"]["text"]).contains("recorded"));
     }
@@ -1031,7 +1081,7 @@ mod tests {
         assert_eq!(marks.len(), 28);
         for mark in marks {
             let name = format!("a{mark}b");
-            assert_eq!(shown_name(&name, &Algorithm::Ec), "EC", "{name}");
+            assert_eq!(shown_name(&name, Some(&Algorithm::Ec)), "EC", "{name}");
         }
 
         // Every character a name of ours is made of is shown.
@@ -1045,6 +1095,52 @@ mod tests {
         assert_eq!(
             said[1].1,
             format!("EC-{}\u{2026} is quantum-vulnerable.", "c".repeat(57))
+        );
+    }
+
+    #[test]
+    fn a_weak_cipher_keyed_from_a_password_takes_the_ciphers_rule() {
+        let pbe = |hash: Algorithm, derivation| over(hash).with_derivation(derivation);
+        let findings = [
+            call(
+                Algorithm::Des,
+                pbe(Algorithm::Md5, KeyDerivation::Pbkdf1),
+                1,
+            ),
+            call(
+                Algorithm::TripleDes,
+                pbe(Algorithm::Sha1, KeyDerivation::Pkcs12),
+                2,
+            ),
+            call(
+                Algorithm::Rc4,
+                pbe(Algorithm::Sha1, KeyDerivation::Pkcs12).with_key_size(128),
+                3,
+            ),
+            // A cipher that is not weak leaves the hash as the cause.
+            call(
+                Algorithm::Aes,
+                pbe(Algorithm::Sha1, KeyDerivation::Pbkdf1),
+                4,
+            ),
+        ];
+        assert_eq!(
+            said(&run(&findings)),
+            [
+                ("weak-now/des", "PBEWithMD5AndDES is weak now: it uses DES."),
+                (
+                    "weak-now/3des",
+                    "PBEWithSHA1AndDESede is weak now: it uses 3DES."
+                ),
+                (
+                    "weak-now/rc4",
+                    "PBEWithSHA1AndRC4_128 is weak now: it uses RC4."
+                ),
+                (
+                    "weak-now/sha-1",
+                    "PBEWithSHA1AndAES is weak now: it uses SHA-1."
+                ),
+            ]
         );
     }
 
@@ -1084,6 +1180,76 @@ mod tests {
                 ("quantum-vulnerable/rsa", "RSA-2048 is quantum-vulnerable."),
                 ("quantum-vulnerable/dsa", "DSA is quantum-vulnerable."),
                 ("quantum-vulnerable/rsa", "RSA is quantum-vulnerable."),
+            ]
+        );
+    }
+
+    #[test]
+    fn only_a_retired_version_of_a_protocol_is_a_result() {
+        let context = |protocol: Option<Protocol>, line| {
+            let mut context = finding(FindingKind::Protocol, "src/Tls.java", line);
+            context.protocol = protocol;
+            context
+        };
+        let mut default = context(Some(Protocol::Tls10), 2);
+        default.confidence = Confidence::Default;
+        let run = run(&[
+            context(Some(Protocol::Tls11), 1),
+            default,
+            context(Some(Protocol::Ssl3), 3),
+            context(Some(Protocol::Ssl), 4),
+            context(Some(Protocol::Tls), 5),
+            context(Some(Protocol::Tls12), 6),
+            context(Some(Protocol::Other("[x](y)".to_owned())), 7),
+            context(None, 8),
+        ]);
+        assert_eq!(
+            said(&run),
+            [
+                (
+                    "weak-now/retired-tls",
+                    "TLS 1.1 is weak now: this version is retired."
+                ),
+                (
+                    "weak-now/retired-tls",
+                    "TLS 1.0 is weak now: this version is retired. It is a default: code \
+                     elsewhere can pick another version."
+                ),
+                (
+                    "weak-now/retired-tls",
+                    "SSL 3.0 is weak now: this version is retired."
+                ),
+            ]
+        );
+        assert_eq!(
+            run["results"][0]["properties"]["shorline:algorithm"],
+            "TLS 1.1"
+        );
+        assert_eq!(run["results"][0]["level"], "error");
+    }
+
+    #[test]
+    fn a_default_says_that_code_elsewhere_can_pick_another() {
+        let default = |algorithm: Algorithm, line: u32| {
+            let mut finding = call(algorithm, plain(), line);
+            finding.confidence = Confidence::Default;
+            finding
+        };
+        let run = run(&[
+            default(Algorithm::Dsa, 1),
+            default(Algorithm::Md5, 2),
+            call(Algorithm::Dsa, plain(), 3),
+        ]);
+        let note = "It is a default: code elsewhere can pick another algorithm.";
+        assert_eq!(
+            said(&run),
+            [
+                (
+                    "quantum-vulnerable/dsa",
+                    format!("DSA is quantum-vulnerable. {note}").as_str()
+                ),
+                ("weak-now/md5", format!("MD5 is weak now. {note}").as_str()),
+                ("quantum-vulnerable/dsa", "DSA is quantum-vulnerable."),
             ]
         );
     }

@@ -15,7 +15,7 @@ How often Shorline is right, measured by hand on public Java projects. This fold
 
 - **Calls that alert** are the calls with the verdict `weak-now` or `quantum-vulnerable`: the results in the SARIF file, and what `--fail-on quantum-vulnerable` counts.
 - **The aim** is at least 90% precision for calls that alert outside test code, pooled over the new projects. Recall has no aim; it is reported as measured.
-- **Not measured:** calls whose algorithm Shorline cannot read (`unknown`), name constants, and libraries found in build files. They get no precision number.
+- **Not measured:** calls whose algorithm Shorline cannot read (`unknown`), name constants, keys built from bytes, TLS contexts that ask for no retired version, and libraries found in build files. They get no precision number.
 
 ## The projects
 
@@ -26,14 +26,14 @@ How often Shorline is right, measured by hand on public Java projects. This fold
 | `known` | Used while Shorline was written. Its numbers flatter Shorline, so they are reported apart and never as the headline |
 | `first` | New. Scanned first; its results may lead to fixes |
 | `held-back` | New. Not scanned until any fixes are released, so the numbers after a fix come from code no fix was made for |
-| `reserve` | New. Scanned only if the held-back projects fall short of the aim after a second round of fixes |
+| `reserve` | New. Kept back longest: scanned once the fixes are done, as a check on code that none of them was made for |
 
-The headline is all new projects when the first results lead to no fixes. When they do, the headline is the held-back projects on the release with the fixes, with the earlier numbers beside it, and the first projects scanned again are marked as seen during the fixes.
+The headline is all new projects when the first results lead to no fixes. When they do, the headline is the held-back projects on the release with the fixes, with the earlier numbers beside it, and the first projects scanned again are marked as seen during the fixes. The reserve has a row of its own beside the headline.
 
 **A project scanned again with a later build** keeps its commit and the files drawn for recall:
 
 - **The draw is made again** over the new scan. A call's key leaves out the build, so a call keeps its place in the order. A new call can push an earlier one out of a group that has a limit.
-- **A first label is copied from the earlier build only when nothing about the call changed:** its group, path, line, rule, symbol and algorithm, the SARIF results on its line, and its occurrence in the CBOM, apart from rules that other calls add to a component it shares. Every other call is labeled anew.
+- **A first label is copied from the last build labeled only when nothing about the call changed:** its group, path, line, rule, symbol and algorithm, the SARIF results on its line, its mark as a default, and its occurrence in the CBOM, apart from rules that other calls add to a component it shares. Every other call is labeled anew.
 - **The second labeler's tenth is drawn again** for the new build, so it can take calls whose first label was copied.
 - **Each call listed for recall gets a row for the new build,** with `found`, `named` and `covered` set from the new scan and the new build's README.
 - **The known projects are scanned again too.** Their row stays apart and is never the headline.
@@ -61,7 +61,7 @@ A pattern matches one directory per part, from the repository's root: `*` matche
 | `weak-now` | Every `weak-now` call outside test code that `alert` did not take | All |
 
 - A wrong `weak-now` call is a wrong high-severity alert, so every one is checked. Those that `alert` did not take get a table of their own and stay out of the numbers for `alert`.
-- Calls that alert come from the SARIF file. Calls rated `fine` come from the CBOM, which also lists name constants; `score.py` tells a call from a constant by its snippet: in a call, the symbol's last name is followed by `(`, such as `getInstance` for `Cipher.getInstance`, or `SHA256Digest` for `new SHA256Digest`, written with or without its package. It stops when an occurrence has no symbol or snippet, or when the snippet contradicts its component, such as a call in a component that holds only constants.
+- Calls that alert come from the SARIF file. Calls rated `fine` come from the CBOM, from components whose confidence is `high` or `default`: a default names the algorithm the code passes unless it is given another. The CBOM also lists keys built from bytes, as components whose asset type is `related-crypto-material`; `score.py` leaves those out, since a key spec is counted apart by hand. And it lists name constants; `score.py` tells a call from a constant by its snippet: in a call, the symbol's last name is followed by `(`, such as `getInstance` for `Cipher.getInstance`, or `SHA256Digest` for `new SHA256Digest`, written with or without its package. It stops when an occurrence has no symbol or snippet, or when the snippet contradicts its component, such as a call in a component that holds only constants.
 - **The draw is by hash,** so anyone can repeat it in any language. Items are sorted by the SHA-256, in hex, of the seed, a purpose and the item's key, joined by `|`, and the first are taken. The seed is in `score.py`.
   - A call's key is its project, path, line, SARIF rule (`fine` for a call rated `fine`) and algorithm, joined by `|`, with `|2`, `|3` and so on added to repeats in the order of the SARIF file, or of the CBOM for calls rated `fine`. Its purpose is `precision`. Its id is the first 12 hex digits of the SHA-256 of its build and key, joined by `|`.
   - A file's key is its path, and its purpose is `files|PROJECT|GROUP`.
@@ -71,13 +71,27 @@ A pattern matches one directory per part, from the repository's root: `*` matche
 
 | Label | When |
 | --- | --- |
-| `correct` | All three hold: the line calls or builds the API the finding names, with the real class (`java.security`, `javax.crypto` or `org.bouncycastle`, by import or by full name); the algorithm is the one the code selects; and the verdict is the one Shorline's policy gives that algorithm as the code uses it, read with the rules on verdicts below |
+| `correct` | All three hold: the line calls or builds the API the finding names, with the real class (`java.security`, `javax.crypto`, `javax.net.ssl` or `org.bouncycastle`, by its full name or by an import of the class, its package or its module); the algorithm or protocol is one the code can select there, read with the rules on several names below; and the verdict is the one Shorline's policy gives it as the code uses it, read with the rules on verdicts below |
 | `wrong` | Anything else, with a reason: `class` (a class of the same name from another package), `algorithm`, `verdict`, `repeat` (an exact repeat of another finding) or `other` |
 | `uncertain` | The labeler cannot settle it. The second labeler settles it, giving a reason if it is wrong; if neither can, it counts as wrong, with the reason `unsettled` |
 
 - **One call may give several findings,** such as the agreement, KDF and cipher of one integrated-encryption engine. Each is judged alone; only an exact repeat is a double count.
 - **Details** (key size, curve, mode, padding, digest) are scored apart: `right`, `wrong` (any detail wrong) or `none` (none reported).
+- **A protocol is judged by the version the code asks for,** not by what a JDK then runs: current JDKs turn retired versions off for a client, and do not limit a server by the name.
 - **The policy is not on trial.** Precision covers finding the call and applying the policy as written. The labels give the algorithm of every call checked, for anyone who disputes the policy itself.
+
+**Rules on several names.** One call can select one of several algorithms, and Shorline then gives a finding for each. It marks a finding as a default when code outside the file can set another name:
+
+| Case | Label |
+| --- | --- |
+| The code can pass several names: a local set in several branches, the two sides of `?:`, or a method that returns one of several names | Each finding is judged alone. It is `correct` when some path through the file passes that name to that call. Which path runs in practice is not the question |
+| No path passes the name to the call, such as one that is always replaced first, or one set just before a `return` or a `throw` | `wrong`, with the reason `algorithm` |
+| A default: the name the code passes unless a caller, a setter or another file sets another | `correct` by the same test: some path through the file passes that name. The note has the word `default`, and says so when every caller in the project is seen to set another name |
+| The mark itself is off: a default that nothing outside the file can change, or a finding with no mark where something can | The mark does not change the label. The note has the words `wrong mark` |
+| A name the code can pass and Shorline does not report | Nothing here: a missed name is a matter for recall |
+
+- **The results count the defaults,** and also give precision without them. They rest on a weaker claim than the rest: the algorithm is the one used unless someone picks another.
+- **The results also count the places.** A call with three names adds three findings to precision but one place in the code, so the number of places goes beside the number of findings.
 
 **Three rules on verdicts.** The first two are needed since the same hash can be weak in one place and not in another. The third is for keys the policy rates by size:
 
@@ -102,17 +116,19 @@ Ground truth cannot come from Shorline, so it comes from reading files.
 | A BouncyCastle call that takes an algorithm's name as a string | `new JcaContentSignerBuilder("SHA256withRSA")` |
 | Other BouncyCastle code that runs a named algorithm | Provider classes such as `new Keccak.Digest256()`, and static key derivation such as `SCrypt.generate(...)` |
 
-Two rules on what one call is:
+Three rules on what one call is:
 
 - **A class built inline as the argument of another counted class is part of that call.** `new HMac(new SHA512Digest())` is one call, HMAC with SHA-512, and `new PKCS5S2ParametersGenerator(new SHA256Digest())` is one call, PBKDF2 with HMAC-SHA256. It is named only if the whole algorithm is.
 - **A spec given to a generator in the same method counts with the generator's call,** even on another line. A spec used any other way counts on its own.
+- **A call that can select several algorithms is one call.** Its `algorithm` lists every name the file shows for it, joined by ` or `, with `or parameter` added when code outside the file can set another. `parameter` alone means the file shows none.
 
 Counted apart, by kind, and not in recall:
 
 | Kind | Why |
 | --- | --- |
-| `key-spec`: `SecretKeySpec` and other key and parameter specs | They label a key or carry parameters; the call that uses them selects the algorithm and is counted |
-| `random`, `keystore`, `certificate`, `tls` | Outside what Shorline looks for today |
+| `key-spec`: `SecretKeySpec` and other key and parameter specs | They label a key or carry parameters; the call that uses them selects the algorithm and is counted. Shorline lists a `SecretKeySpec` as a key in the CBOM, with no alert, and that list is not measured |
+| `tls` | It selects a protocol and not an algorithm. A call that asks for a retired version alerts, so its alert is checked for precision like any other |
+| `random`, `keystore`, `certificate` | Outside what Shorline looks for today |
 | `config`: algorithms named only in configuration, XML or JSON | The same |
 | `other`: any other use of cryptography the labeler notes | Recorded so nothing seen is lost; the note says what it is |
 
@@ -123,7 +139,9 @@ Counted apart, by kind, and not in recall:
    - `other`: the rest of the files that mention `java.security.`, `javax.crypto.` or `org.bouncycastle.`, or call any `getInstance(`.
 2. **Sample:** 25 `likely` and 10 `other` files for each project, drawn by hash, or all of a group that has fewer.
 3. **Label first.** The labeler reads each file and lists every call that counts, whether Shorline has a rule for it or not. Only then does the labeler open Shorline's output for that file. A call's line is the line where its expression starts, as Shorline reports it: for `MessageDigest` on one line and `.getInstance("SHA-1")` on the next, the line of `MessageDigest`, though javac's errors and stack traces give the line of `.getInstance`.
-4. **Found:** Shorline reports something at that line. **Named:** it reports the right algorithm there. A wrong algorithm counts as found, not named. `score.py score --scans` checks every `found` against the scan of its build.
+4. **Found:** Shorline reports something at that line. A key built from bytes is no call, so one reported at that line does not count. **Named:** it reports the right algorithm there. A wrong algorithm counts as found, not named. `score.py score --scans` checks every `found` against the scan of its build. Where a call can select several algorithms:
+   - It is named only when Shorline reports every name the file shows for it, and no wrong one. In a `switch` with cases for EC and DSA and RSA as the fallback, RSA alone is not enough. The note then has the word `partial`, and the cause is why the others were not read.
+   - Names that only code outside the file can set do not count against it. So a call whose file shows one name, its default, is named when that default is reported. The note has the word `default`, and the results say how many calls are named only by a default.
 5. **Covered:** each call is also marked as going through an API that the README of the build measured says Shorline reads, or not. Recall is given over all calls and over covered calls.
 6. **Weights.** The groups are sampled at different rates, and calls in `other` files are mostly ones Shorline has no rule for, so mixing them unweighted would flatter recall. Each file stands for the files of its group that were not read: its weight is the group's size over the number read.
 7. **Pooled recall** is the weighted calls found over the weighted calls, summed over the projects. A project with more calls counts for more. Its 95% interval comes from drawing the files again with replacement, inside each project and group, 2,000 times by hash.
@@ -156,6 +174,11 @@ The first new projects were scanned on 12 Dec 2026. What changed in this method 
 | 13 Dec 2026 | The line that the kinds counted apart are a best-effort record | The two labelers' lists of uses that are not calls differed in length, and the method did not say how thorough that list should be |
 | 14 Dec 2026 | The third rule on verdicts | Seven alerts in Jenkins, a held-back project, use RSA or DH keys whose size Shorline does not report. The first labeler marked them `uncertain`, and the second settled them as `correct` under the policy's wording. The rule was written after that and records that reading; it changed no label |
 | 14 Dec 2026 | The rules for a project scanned again, "the build measured" in step 5 of recall, and agreement for each build | The first results led to fixes, so nine projects were scanned again with the next build |
+| 15 Dec 2026 | The rules on several names, for precision and for recall | Shorline now reports each name a call can pass, and defaults. The rules were written before any label at that build, but not before its output was seen: each new alert of this kind in the twelve projects scanned by then, four of them in Netty, a held-back project, had been read in the source and judged right before the change was released |
+| 15 Dec 2026 | Keys built from bytes are left out, and `tls` is a kind of its own whose retired versions are checked for precision | Shorline now lists both |
+| 15 Dec 2026 | CAS moves from `reserve` to `first` | Its first scan showed that Shorline did not read `import module java.base;`, which led to a fix. Before the fix, its alerts were counted, its code was searched for such imports and for `getInstance` calls, and short fragments of 17 files were read, but not the source behind any alert. The same fix came with a new grammar for Java, which changed no result in the other projects |
+| 15 Dec 2026 | What a `reserve` is for | It was to be scanned only if the held-back projects fell short. Later fixes changed how every algorithm name is read, so Tomcat was scanned to check them on code they were not made for. Its alerts had been counted, and one of its calls that can pass several names had been read, before the rules on several names were written |
+| 15 Dec 2026 | The headline stays with the held-back projects, scanned again | The fixes since their first scan were made for gaps found in other projects. They are no longer unseen, though, so the row says that this is their second scan |
 
 ## Running it
 
