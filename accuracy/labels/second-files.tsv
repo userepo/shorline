@@ -33,3 +33,7 @@ nifi	nifi-commons/nifi-metrics/src/main/java/org/apache/nifi/metrics/jvm/JmxJvmM
 nifi	nifi-commons/nifi-security-crypto-key/src/main/java/org/apache/nifi/security/crypto/key/argon2/Argon2DerivedKeyProvider.java	1
 nifi	nifi-extension-bundles/nifi-pgp-bundle/nifi-pgp-service-api/src/main/java/org/apache/nifi/pgp/service/api/PGPPrivateKeyService.java	0
 nifi	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-key-service/src/main/java/org/apache/nifi/key/service/reader/EncryptedPrivateKeyDecryptor.java	4
+tomcat	java/org/apache/naming/factory/MailSessionFactory.java	
+tomcat	java/org/apache/tomcat/util/net/SSLUtil.java	
+cas	core/cas-server-core-util-api/src/main/java/org/apereo/cas/util/DigestUtils.java	
+cas	support/cas-server-support-oauth-core-api/src/main/java/org/apereo/cas/support/oauth/authenticator/OAuth20X509Authenticator.java	

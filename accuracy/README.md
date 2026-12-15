@@ -179,6 +179,7 @@ The first new projects were scanned on 12 Dec 2026. What changed in this method 
 | 15 Dec 2026 | CAS moves from `reserve` to `first` | Its first scan showed that Shorline did not read `import module java.base;`, which led to a fix. Before the fix, its alerts were counted, its code was searched for such imports and for `getInstance` calls, and short fragments of 17 files were read, but not the source behind any alert. The same fix came with a new grammar for Java, which changed no result in the other projects |
 | 15 Dec 2026 | What a `reserve` is for | It was to be scanned only if the held-back projects fell short. Later fixes changed how every algorithm name is read, so Tomcat was scanned to check them on code they were not made for. Its alerts had been counted, and one of its calls that can pass several names had been read, before the rules on several names were written |
 | 15 Dec 2026 | The headline stays with the held-back projects, scanned again | The fixes since their first scan were made for gaps found in other projects. They are no longer unseen, though, so the row says that this is their second scan |
+| 15 Dec 2026 | In Tomcat and CAS, 12 of the 38 files were read for recall after Shorline's output for their drawn calls had been seen, and five long files were read by crypto keywords and not line by line | The calls drawn for precision were labeled before the files were read. This departs from step 3 of recall. A text search of all 38 files for the forms of call that count found none missing from the list |
 
 ## Running it
 
