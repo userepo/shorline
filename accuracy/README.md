@@ -1,6 +1,6 @@
 # Accuracy
 
-How often Shorline is right, measured by hand on public Java projects. This folder holds the method, the projects, the scripts and, once the run is done, the labels and the results. Everything here was fixed before any new project was scanned: the rules for labels, the projects and their commits, and the seed of every random draw. The few changes made since are listed under [Changes after the first scan](#changes-after-the-first-scan).
+How often Shorline is right, measured by reading the code of public Java projects. The reading was automated: see [The second labeler](#the-second-labeler). This folder holds the method, the projects, the scripts and, once the run is done, the labels and the results. Everything here was fixed before any new project was scanned: the rules for labels, the projects and their commits, and the seed of every random draw. The few changes made since are listed under [Changes after the first scan](#changes-after-the-first-scan).
 
 ## What is measured
 
@@ -61,7 +61,7 @@ A pattern matches one directory per part, from the repository's root: `*` matche
 | `weak-now` | Every `weak-now` call outside test code that `alert` did not take | All |
 
 - A wrong `weak-now` call is a wrong high-severity alert, so every one is checked. Those that `alert` did not take get a table of their own and stay out of the numbers for `alert`.
-- Calls that alert come from the SARIF file. Calls rated `fine` come from the CBOM, from components whose confidence is `high` or `default`: a default names the algorithm the code passes unless it is given another. The CBOM also lists keys built from bytes, as components whose asset type is `related-crypto-material`; `score.py` leaves those out, since a key spec is counted apart by hand. And it lists name constants; `score.py` tells a call from a constant by its snippet: in a call, the symbol's last name is followed by `(`, such as `getInstance` for `Cipher.getInstance`, or `SHA256Digest` for `new SHA256Digest`, written with or without its package. It stops when an occurrence has no symbol or snippet, or when the snippet contradicts its component, such as a call in a component that holds only constants.
+- Calls that alert come from the SARIF file. Calls rated `fine` come from the CBOM, from components whose confidence is `high` or `default`: a default names the algorithm the code passes unless it is given another. The CBOM also lists keys built from bytes, as components whose asset type is `related-crypto-material`; `score.py` leaves those out, since a key spec is counted apart, in `recall.tsv`. And it lists name constants; `score.py` tells a call from a constant by its snippet: in a call, the symbol's last name is followed by `(`, such as `getInstance` for `Cipher.getInstance`, or `SHA256Digest` for `new SHA256Digest`, written with or without its package. It stops when an occurrence has no symbol or snippet, or when the snippet contradicts its component, such as a call in a component that holds only constants.
 - **The draw is by hash,** so anyone can repeat it in any language. Items are sorted by the SHA-256, in hex, of the seed, a purpose and the item's key, joined by `|`, and the first are taken. The seed is in `score.py`.
   - A call's key is its project, path, line, SARIF rule (`fine` for a call rated `fine`) and algorithm, joined by `|`, with `|2`, `|3` and so on added to repeats in the order of the SARIF file, or of the CBOM for calls rated `fine`. Its purpose is `precision`. Its id is the first 12 hex digits of the SHA-256 of its build and key, joined by `|`.
   - A file's key is its path, and its purpose is `files|PROJECT|GROUP`.
@@ -99,7 +99,7 @@ A pattern matches one directory per part, from the repository's root: `*` matche
 | --- | --- |
 | A broken hash that the code passes, as an object or a name, to a construction the policy rates as not weak when named, such as HMAC, a key-derivation function or PBKDF2 | `wrong`: Shorline contradicts its own policy, since `PBKDF2WithHmacSHA1` by name is not weak |
 | A broken hash used as a plain digest, for any purpose, such as SHA-1 for a cache key; a hash the code feeds into a loop of its own counts as this | `correct`, with a note. It is still SHA-1 in the inventory, and the notes show how many alerts a team would likely dismiss |
-| A key the policy rates by its size, such as RSA, DSA or DH, whose size Shorline does not report | `correct` as `quantum-vulnerable`, with a note that gives the size where the code shows one. The policy rates a key `weak-now` only where Shorline can read its size, so this is the policy's verdict even when the key in use is under 2048 bits. The results count these calls, and also give precision with them counted as wrong |
+| A key the policy rates by its size, such as RSA, DSA or DH, whose size Shorline does not report | `correct` as `quantum-vulnerable`, with a note that gives the size where the code shows one. The policy rates a key `weak-now` only where Shorline can read its size, so this is the policy's verdict even when the key in use is under 2048 bits. The results also give precision with some of these calls counted as wrong: those where the Java source shows that the key is under 2048 bits, by a size it passes or a key written out in it. A key whose size the source does not show, one read from a file, or one that the other side of an exchange picks, is not one of them |
 
 ## Recall
 
@@ -149,9 +149,10 @@ Counted apart, by kind, and not in recall:
 
 ## The second labeler
 
+- **Both labelers were automated.** The same tool did both passes, the second in a fresh session, and no person checked the labels. Two passes by one tool can share a mistake, so their agreement shows that the labels are consistent, not that they are right.
 - A random tenth of each project's calls and files, drawn by hash, goes to a second labeler, who labels them without seeing the first labels.
 - The second labeler also settles every call labeled `uncertain`. A settled call rests on one labeler's judgment, not two, so the results say how many there are.
-- The results give the share of labels on which the two agree, over the blind tenth only. If they disagree on more than 5% of the calls labeled `correct`, or of those labeled `wrong`, the first labeler labels every call of that kind again.
+- The results give the share of labels on which the two agree, over the blind tenth only. If, in any one build, they disagree on more than 5% of the calls labeled `correct`, or of those labeled `wrong`, the first labeler labels every call of that kind in that build again.
 - Where a project is scanned again, agreement is given for each build. Pooling the builds can count one call twice, since a copied label can fall in the tenth of both. Calls listed in shared files are compared at the project's first build only.
 - The kinds counted apart are a best-effort record, `other` most of all: the agreement on recall is over calls only, and the two labelers' lists of the rest are not compared.
 
@@ -172,7 +173,7 @@ The first new projects were scanned on 12 Dec 2026. What changed in this method 
 | Date | Change | Why |
 | --- | --- | --- |
 | 13 Dec 2026 | The line that the kinds counted apart are a best-effort record | The two labelers' lists of uses that are not calls differed in length, and the method did not say how thorough that list should be |
-| 14 Dec 2026 | The third rule on verdicts | Seven alerts in Jenkins, a held-back project, use RSA or DH keys whose size Shorline does not report. The first labeler marked them `uncertain`, and the second settled them as `correct` under the policy's wording. The rule was written after that and records that reading; it changed no label |
+| 14 Dec 2026 | The third rule on verdicts | Seven alerts in Jenkins, a held-back project, use RSA or DH keys whose size Shorline does not report. The first labeler marked them `uncertain`, and the second settled them as `correct` under the policy's wording. The rule was written after that and records that reading; it changed no label at that build |
 | 14 Dec 2026 | The rules for a project scanned again, "the build measured" in step 5 of recall, and agreement for each build | The first results led to fixes, so nine projects were scanned again with the next build |
 | 15 Dec 2026 | The rules on several names, for precision and for recall | Shorline now reports each name a call can pass, and defaults. The rules were written before any label at that build, but not before its output was seen: each new alert of this kind in the twelve projects scanned by then, four of them in Netty, a held-back project, had been read in the source and judged right before the change was released |
 | 15 Dec 2026 | Keys built from bytes are left out, and `tls` is a kind of its own whose retired versions are checked for precision | Shorline now lists both |
@@ -181,6 +182,10 @@ The first new projects were scanned on 12 Dec 2026. What changed in this method 
 | 15 Dec 2026 | The headline stays with the held-back projects, scanned again | The fixes since their first scan were made for gaps found in other projects. They are no longer unseen, though, so the row says that this is their second scan |
 | 15 Dec 2026 | In Tomcat and CAS, 12 of the 38 files were read for recall after Shorline's output for their drawn calls had been seen, and five long files were read by crypto keywords and not line by line | The calls drawn for precision were labeled before the files were read. This departs from step 3 of recall. A text search of all 38 files for the forms of call that count found none missing from the list |
 | 15 Dec 2026 | The second labeler for 0.1.0-rc.5 knew the results of the earlier rounds, but saw none of the first labels for that build | The notes the second labeler started from held those results: full agreement, and no alert labeled `wrong` outside test code in the new projects. That could have nudged the labels toward `correct`, so the agreement for that build is weaker evidence than a fully blind one |
+| 15 Dec 2026 | The seven Jenkins calls settled by the second labeler are labeled `correct` at 0.1.0-rc.5, not copied as `uncertain` | Nothing about the calls changed, but the third rule on verdicts now covers them. None of them is in the second labeler's tenth for that build, so each still rests on one labeler's judgment, and the results count them that way |
+| 15 Dec 2026 | The third rule on verdicts says which calls its second figure counts as wrong | It read as every key whose size Shorline does not report. The figure is there to show the keys that are weak in use. In the held-back projects at 0.1.0-rc.5, this reading gives 31 of 36. Counting every RSA, DSA or DH key with no size as wrong gives 24 of 36, with signatures left out. A key read from a file is left out so that the figure can be checked from the source file alone: two test alerts in CXF decode 1024-bit keys kept in files of the project, and do not count |
+| 15 Dec 2026 | The statement that both labelers were automated | This page said "by hand", which reads as the work of people |
+| 15 Dec 2026 | The 5% of disagreement that asks for new labels is taken in each build | The rule did not say, and the script took it over all builds together, where one build's disagreement could be lost. The two labelers had not disagreed on any label, so nothing was labeled again |
 
 ## Running it
 
@@ -220,7 +225,7 @@ All are tab-separated, with a header line, in `labels/`. An empty field keeps it
 | --- | --- | --- |
 | `precision.tsv` | Each call drawn | `id`, `project`, `build`, `group`, `path`, `line`, `rule`, `symbol`, `algorithm`, `sarif_rule` (or `fine`), `label`, `reason`, `details`, `note` |
 | `files.tsv` | Each file drawn | `project`, `group`, `candidates` (the group's size), `path`, `calls` (the number of `call` rows for the file in `recall.tsv`, the same for every build) |
-| `recall.tsv` | Each call or use listed by hand | `project`, `build`, `path`, `line`, `kind` (`call` or a kind counted apart), `api`, `algorithm`, `covered`, `found`, `named`, `cause`, `note` |
+| `recall.tsv` | Each call or use the first labeler lists | `project`, `build`, `path`, `line`, `kind` (`call` or a kind counted apart), `api`, `algorithm`, `covered`, `found`, `named`, `cause`, `note` |
 | `second-precision.tsv` | Each call the second labeler checks | `id`, `project`, `build`, `path`, `line`, `rule`, `symbol`, `algorithm`, `sarif_rule`, `label`, `reason`, `note` |
 | `second-files.tsv` | Each file the second labeler reads | `project`, `path`, `calls` |
 | `second-recall.tsv` | Each call or use the second labeler lists | `project`, `path`, `line`, `kind`, `api`, `algorithm` |

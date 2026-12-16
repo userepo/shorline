@@ -865,7 +865,7 @@ class MathTest(unittest.TestCase):
         theirs = [{"id": id_, "label": "wrong" if n < 2 else "correct"} for n, id_ in enumerate(blind)]
         warnings, out = [], []
         score.agreement_tables(mine, theirs, [], [], [], out, warnings)
-        self.assertIn("| Calls labeled correct | 40 | 38 | 95.0% |", out)
+        self.assertIn("| Calls labeled correct | 1 | 40 | 38 | 95.0% |", out)
         self.assertEqual(warnings, [])
         theirs[2]["label"] = "wrong"
         score.agreement_tables(mine, theirs, [], [], [], out, warnings)
@@ -886,7 +886,25 @@ class MathTest(unittest.TestCase):
         theirs = [{"id": id_, "label": "correct"} for id_ in sorted(blind)] + [{"id": outside, "label": "wrong"}]
         out = []
         score.agreement_tables(mine, theirs, [], [], [], out, [])
-        self.assertIn("| Calls labeled wrong | 2 | 0 | 0.0% |", out)
+        self.assertIn("| Calls labeled wrong | 1 | 2 | 0 | 0.0% |", out)
+
+    def test_the_agreement_has_a_row_for_each_build(self):
+        mine = [
+            {"id": f"{build}-{i}", "project": "p", "build": build, "label": "correct"}
+            for build, calls in (("2", 300), ("1", 20)) for i in range(calls)
+        ]
+        theirs = [{"id": id_, "label": "correct"} for id_ in sorted(score.blind_ids(mine))]
+        theirs[0]["label"] = "wrong"
+        warnings, out = [], []
+        score.agreement_tables(mine, theirs, [], [], [], out, warnings)
+        rows = [line for line in out if line.startswith("| Calls labeled")]
+        self.assertEqual(rows, [
+            "| Calls labeled correct | 1 | 2 | 1 | 50.0% |",
+            "| Calls labeled correct | 2 | 30 | 30 | 100.0% |",
+        ])
+        # One of 2 is over the 5%, though one of 32 over both builds is not.
+        self.assertEqual(len(warnings), 1)
+        self.assertTrue(warnings[0].startswith("1: "), warnings[0])
 
     def test_two_calls_on_one_line_stay_two_in_the_agreement(self):
         def call(line, build="1"):
@@ -896,7 +914,7 @@ class MathTest(unittest.TestCase):
         theirs = [call("12"), call("20"), dict(call("30"), kind="keystore")]
         out = []
         score.agreement_tables([], [], mine, [{"project": "p", "path": "A.java", "calls": "2"}], theirs, out, [])
-        self.assertIn("| Calls listed in 1 file | 3 | 2 | 66.7% |", out)
+        self.assertIn("| Calls listed in 1 file | each project's first | 3 | 2 | 66.7% |", out)
 
     def test_the_likely_search_takes_a_spec_built_with_its_package(self):
         for text, likely in (

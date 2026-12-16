@@ -238,7 +238,7 @@ def occurrences(cbom):
     protocol is selected: (path, line, component, occurrence, is_call).
 
     A key built from bytes is a component of its own, which is no call:
-    key specs are counted apart, by hand."""
+    key specs are counted apart, in recall.tsv."""
     places = []
     for component in cbom.get("components", []):
         if component.get("type") != "cryptographic-asset":
@@ -764,7 +764,7 @@ def recall_tables(files, recall, projects, scanned, out):
 
 
 def agreement_tables(precision, second_precision, recall, second_files, second_recall, out, warnings):
-    mine = {row["id"]: row["label"] for row in precision}
+    mine = {row["id"]: row for row in precision}
     # Only the blind tenth: a settled `uncertain` call whose first label was
     # later changed is no random sample, and the two labels would agree.
     blind = blind_ids(precision)
@@ -772,18 +772,24 @@ def agreement_tables(precision, second_precision, recall, second_files, second_r
     for row in second_precision:
         if row["id"] not in blind:
             continue
-        label = mine.get(row["id"], "")
+        label, build = mine[row["id"]]["label"], mine[row["id"]]["build"]
         if row["label"] in ("correct", "wrong") and label in ("correct", "wrong"):
-            pairs[(label, row["label"] == label)] += 1
+            pairs[(label, build, row["label"] == label)] += 1
     out.append("## Agreement between the two labelers\n")
-    out.append("| Labels | Checked by both | Agreed | Agreed, share |")
-    out.append("| --- | ---: | ---: | ---: |")
+    out.append("| Labels | Build | Checked by both | Agreed | Agreed, share |")
+    out.append("| --- | --- | ---: | ---: | ---: |")
+    builds = sorted({row["build"] for row in precision})
     for label in ("correct", "wrong"):
-        both = pairs[(label, True)] + pairs[(label, False)]
-        if both:
-            out.append(f"| Calls labeled {label} | {both} | {pairs[(label, True)]} | {percent(pairs[(label, True)] / both)} |")
-            if pairs[(label, False)] > 0.05 * both:
-                warnings.append(f"the labelers disagree on more than 5% of the calls labeled {label}: label them all again")
+        # A row for each build: a call scanned again can be in two of them.
+        for build in builds:
+            agreed, differ = pairs[(label, build, True)], pairs[(label, build, False)]
+            if agreed + differ:
+                share = percent(agreed / (agreed + differ))
+                out.append(f"| Calls labeled {label} | {build} | {agreed + differ} | {agreed} | {share} |")
+            if differ > 0.05 * (agreed + differ):
+                warnings.append(
+                    f"{build}: the labelers disagree on more than 5% of the calls labeled {label}: label them all again"
+                )
     first_build = {}
     for row in recall:
         first_build.setdefault(row["project"], row["build"])
@@ -807,7 +813,7 @@ def agreement_tables(precision, second_precision, recall, second_files, second_r
         either = my_calls | their_calls
         both = my_calls & their_calls
         share = percent(len(both) / len(either)) if either else "-"
-        out.append(f"| Calls listed in {plural(len(checked), 'file')} | {len(either)} | {len(both)} | {share} |")
+        out.append(f"| Calls listed in {plural(len(checked), 'file')} | each project's first | {len(either)} | {len(both)} | {share} |")
     out.append("")
 
 
