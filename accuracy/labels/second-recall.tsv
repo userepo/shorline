@@ -133,6 +133,11 @@ nifi	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-
 nifi	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-key-service/src/main/java/org/apache/nifi/key/service/reader/EncryptedPrivateKeyDecryptor.java	161	call	Cipher.getInstance	local variable algorithm, read from the encrypted key with privateKeyInfo.getAlgName()
 tomcat	java/org/apache/tomcat/util/net/SSLUtil.java	46	tls	new SSLContextWrapper	
 cas	core/cas-server-core-util-api/src/main/java/org/apereo/cas/util/DigestUtils.java	260	call	MessageDigest.getInstance	SHA-512 or SHA-256 or SHA-1 or parameter
-cas	core/cas-server-core-util-api/src/main/java/org/apereo/cas/util/DigestUtils.java	273	other	new HmacUtils	HMAC-SHA512
-cas	support/cas-server-support-oauth-core-api/src/main/java/org/apereo/cas/support/oauth/authenticator/OAuth20X509Authenticator.java	55	certificate	X509Certificate	
+cas	core/cas-server-core-util-api/src/main/java/org/apereo/cas/util/DigestUtils.java	273	other	new HmacUtils	HmacSHA512
 cas	support/cas-server-support-oauth-core-api/src/main/java/org/apereo/cas/support/oauth/authenticator/OAuth20X509Authenticator.java	79	other	OAuth20Utils.computeCertificateThumbprint	
+cas	support/cas-server-support-oauth-core-api/src/main/java/org/apereo/cas/support/oauth/authenticator/OAuth20X509Authenticator.java	116	certificate	X509Certificate.getEncoded	
+cas	support/cas-server-support-oauth-core-api/src/main/java/org/apereo/cas/support/oauth/authenticator/OAuth20X509Authenticator.java	123	certificate	X509Certificate.getSigAlgName	
+cas	support/cas-server-support-oauth-core-api/src/main/java/org/apereo/cas/support/oauth/authenticator/OAuth20X509Authenticator.java	124	certificate	X509Certificate.getSigAlgOID	
+cas	support/cas-server-support-oauth-core-api/src/main/java/org/apereo/cas/support/oauth/authenticator/OAuth20X509Authenticator.java	166	certificate	X509Certificate.getSubjectAlternativeNames	
+cas	support/cas-server-support-oauth-core-api/src/main/java/org/apereo/cas/support/oauth/authenticator/OAuth20X509Authenticator.java	199	certificate	X509Certificate.getSubjectAlternativeNames	
+cas	support/cas-server-support-oauth-core-api/src/main/java/org/apereo/cas/support/oauth/authenticator/OAuth20X509Authenticator.java	263	certificate	X509Certificate.getSubjectAlternativeNames	
