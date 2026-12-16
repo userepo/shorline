@@ -1,6 +1,143 @@
 # Accuracy
 
-How often Shorline is right, measured by reading the code of public Java projects. The reading was automated: see [The second labeler](#the-second-labeler). This folder holds the method, the projects, the scripts and, once the run is done, the labels and the results. Everything here was fixed before any new project was scanned: the rules for labels, the projects and their commits, and the seed of every random draw. The few changes made since are listed under [Changes after the first scan](#changes-after-the-first-scan).
+How often Shorline is right, measured by reading the code of public Java projects. The reading was automated: see [The second labeler](#the-second-labeler). This folder holds the method, the projects, the scripts, the labels and the results. The method was fixed before any new project was scanned: the rules for labels, the projects and their commits, and the seed of every random draw. The few changes made since are listed under [Changes after the first scan](#changes-after-the-first-scan).
+
+## Results at 0.1.0-rc.5
+
+**Every alert checked outside test code is correct: 36 of 36 in the three held-back projects, with a 95% interval of 90.4% to 100%.** That is the headline, and the aim is 90%. The held-back projects are Jenkins, Netty and NiFi, which were not scanned until the first fixes were released; [The projects](#the-projects) has the other eleven and their roles. Three things to know before using the headline:
+
+- **Five of the 36 use a key under 2048 bits that Shorline does not call weak.** They are RSA and DH calls in Jenkins: `UsageStatistics` lines 136 and 308, and `Connection` lines 168, 174 and 186. Shorline cannot read their size, so it rates them `quantum-vulnerable`, which is what its policy says for an unknown size. Counted as wrong, they leave 31 of 36, or 86.1% (71.3% to 93.9%), which is below the aim.
+- **These projects are no longer unseen code.** Their first scan, at 0.1.0-rc.3, gave 32 of 32. They were then scanned with each fix, to see what it changed, and this is the second time they are measured. The fixes added four alerts in Netty, and those had been read in the source before the fixes were released.
+- **No person checked the labels.** Both labelers were automated: see [The second labeler](#the-second-labeler).
+
+A sample with no wrong call shows that precision is high. It does not show that Shorline is never wrong.
+
+| Item | Value |
+| --- | --- |
+| Build | `v0.1.0-rc.5`, the released Windows binary, checked against the release's `SHA256SUMS` |
+| Projects | 14, each at its commit in [projects.tsv](projects.tsv) |
+| Calls checked for precision | 408: 164 that alert outside test code, 134 that alert in test code, 110 rated `fine` |
+| Files read for recall | 328 outside test code, holding 380 calls |
+| Every table the script prints | [results.md](results.md), for all three builds and each project, with the SHA-256 of every file it comes from |
+
+### Precision
+
+Alerts outside test code. In the new projects, the draw took every one.
+
+| Projects | Checked | Correct | 95% interval | Places in the code | Defaults among them |
+| --- | ---: | ---: | --- | ---: | ---: |
+| **Held-back, measured a second time: the headline** | 36 | 36 | 90.4% to 100% | 34 | 2 |
+| Reserve: Tomcat, measured for the first time | 6 | 6 | - | 5 | 0 |
+| First: seven projects whose scans led to fixes | 67 | 67 | 94.6% to 100% | 66 | 9 |
+| All new projects | 109 | 109 | 96.6% to 100% | 105 | 11 |
+| Known: used while Shorline was written | 55 | 55 | 93.5% to 100% | 50 | 1 |
+
+- **Without the defaults,** 34 of 34 are correct in the held-back projects (89.8% to 100%), and 98 of 98 in all new projects (96.2% to 100%).
+- **With keys the source shows to be under 2048 bits counted as wrong,** all new projects have 104 of 109, or 95.4% (89.7% to 98.0%). The five are the Jenkins calls above.
+- **Two of the 11 defaults lack the mark that says so.** Both are in CAS, where Lombok writes the setter that can change the name.
+- **The first labeler could not settle seven of the 36 at 0.1.0-rc.3.** The second labeler did, so these rest on that one judgment. All are RSA or DH calls in Jenkins, the five above among them. The other two, `Connection` lines 176 and 178, use a key whose size the other side of the exchange picks.
+- **Most `weak-now` alerts are plain digests.** In all new projects, 51 of the 109 alerts are `weak-now`, and 40 of those are MD2, MD5 or SHA-1 used as a plain digest. They are correct by the rules below, and a team may still dismiss some of them, such as a checksum.
+
+The other groups:
+
+| Calls | Projects | Checked | Correct | 95% interval |
+| --- | --- | ---: | ---: | --- |
+| Alert, in test code | Held-back | 31 | 31 | 89.0% to 100% |
+| Alert, in test code | All new | 119 | 119 | 96.9% to 100% |
+| Alert, in test code | Known | 15 | 15 | - |
+| Rated `fine`, outside test code | Held-back | 31 | 31 | 89.0% to 100% |
+| Rated `fine`, outside test code | All new | 88 | 88 | 95.8% to 100% |
+| Rated `fine`, outside test code | Known | 22 | 22 | 85.1% to 100% |
+
+- **One alert in test code decodes a 1024-bit key written in its file,** in Jenkins. Counted as wrong, it leaves 118 of 119 in all new projects.
+- **Details,** such as key size, curve and mode, over all 408 calls checked: 139 right, none wrong, 269 not reported.
+
+### Recall, outside test code
+
+**In the new projects, Shorline finds 95.3% of the calls and names the algorithm of 60.5%.**
+
+Every share of recall on this page is weighted: a file stands for the files of its group that were not read. So a share can differ from what the counts beside it give, by up to 6 points for the known projects.
+
+| Projects | Files read | Calls | Found | Share found | 95% interval | Named | Share named | 95% interval |
+| --- | ---: | ---: | ---: | ---: | --- | ---: | ---: | --- |
+| Held-back | 81 | 96 | 92 | 95.5% | 90.1% to 100% | 65 | 67.2% | 54.6% to 80.8% |
+| First | 167 | 182 | 174 | 95.3% | 90.9% to 98.7% | 107 | 58.7% | 47.3% to 69.4% |
+| All new, with Tomcat | 266 | 294 | 281 | 95.3% | 92.1% to 98.1% | 179 | 60.5% | 52.9% to 68.6% |
+| Known | 62 | 86 | 73 | 84.5% | 73.8% to 93.8% | 38 | 49.7% | 32.8% to 66.9% |
+
+- **Covered APIs:** in the files read, Shorline found every call that goes through an API the README of 0.1.0-rc.5 says it reads: all 92 in the held-back projects, and all 281 in all new ones. It named 65 of the 92 (70.4%) and 179 of the 281 (63.5%).
+- **A call found but not named is still in the report.** Over all 14 projects there are 137: 133 have the algorithm `unknown` and no alert, two are reported with some of their names, and two in web3j with only the digest of a PBKDF2 call.
+- **Eight of the 179 calls named in the new projects are named only by a default,** one of them in a held-back project.
+- **In Tomcat and CAS, 12 of the 38 files were read after Shorline's output for their drawn calls had been seen:** see [Changes after the first scan](#changes-after-the-first-scan).
+
+Why calls were not named:
+
+| Cause | Held-back | First | Tomcat | Known |
+| --- | ---: | ---: | ---: | ---: |
+| `parameter`: the name comes from a parameter or a field | 27 | 59 | 8 | 31 |
+| `no-rule`: Shorline has no rule for the API | 4 | 8 | 1 | 15 |
+| `other-file`: the name is a constant in another file or library | 0 | 8 | 0 | 2 |
+| All | 31 | 75 | 9 | 48 |
+
+### By project
+
+Counts only. Every call checked for precision is labeled `correct`.
+
+| Project | Role | Alerts checked | In test code | Rated `fine` | Files read | Calls listed | Found | Named |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Jenkins | held-back | 16 | 2 | 15 | 26 | 45 | 44 | 35 |
+| Netty | held-back | 9 | 14 | 3 | 20 | 18 | 18 | 10 |
+| NiFi | held-back | 11 | 15 | 13 | 35 | 33 | 30 | 20 |
+| Tomcat | reserve | 6 | 6 | 3 | 18 | 16 | 15 | 7 |
+| Spring Security | first | 9 | 15 | 15 | 35 | 32 | 29 | 20 |
+| Kafka | first | 4 | 8 | 3 | 18 | 16 | 16 | 6 |
+| MINA SSHD | first | 2 | 15 | 4 | 20 | 10 | 9 | 9 |
+| CXF | first | 11 | 10 | 3 | 24 | 29 | 29 | 13 |
+| PDFBox | first | 2 | 9 | 8 | 15 | 15 | 14 | 10 |
+| WildFly Elytron | first | 31 | 15 | 15 | 35 | 61 | 58 | 35 |
+| CAS | first | 8 | 10 | 6 | 20 | 19 | 19 | 14 |
+| Keycloak | known | 50 | 15 | 15 | 35 | 50 | 42 | 28 |
+| web3j | known | 3 | 0 | 7 | 14 | 14 | 11 | 8 |
+| jjwt | known | 2 | 0 | 0 | 13 | 22 | 20 | 2 |
+
+An alert for RSA or ECDSA is no defect in a project: both are normal choices today. It marks what has to change before a quantum computer can break them.
+
+### Earlier builds
+
+Alerts outside test code, and recall. A later build reports more calls, so its rows are not over the same alerts.
+
+| Build | Projects | Checked | Correct | 95% interval | Calls | Found | Share found | Named | Share named |
+| --- | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 0.1.0-rc.2 | First six, first scan | 47 | 47 | 92.4% to 100% | 163 | 144 | 88.8% | 82 | 50.2% |
+| 0.1.0-rc.3 | First six, seen during the fixes | 49 | 49 | 92.7% to 100% | 163 | 152 | 93.5% | 82 | 50.2% |
+| 0.1.0-rc.3 | Held-back, first scan | 32 | 32 | 89.3% to 100% | 96 | 92 | 95.5% | 63 | 65.2% |
+
+At 0.1.0-rc.3, the same five Jenkins calls counted as wrong leave 27 of 32, or 84.4% (68.2% to 93.1%). At 0.1.0-rc.5, the same six first projects, without CAS, have 155 of their 163 calls found (94.9%) and 93 named (57.3%).
+
+### Agreement between the two labelers
+
+| Build | Calls checked by both | Agreed |
+| --- | ---: | ---: |
+| 0.1.0-rc.2 | 29 | 29 |
+| 0.1.0-rc.3 | 40 | 40 |
+| 0.1.0-rc.5 | 47 | 47 |
+
+They also listed the same 42 calls in the 38 files, across all 14 projects, that both read. Some calls are in more than one build's tenth, so the rows must not be added up. The second labels for 0.1.0-rc.5 were made twice, and the second set is the one counted: see [Changes after the first scan](#changes-after-the-first-scan).
+
+### Where each figure comes from
+
+[results.md](results.md) is what `score.py` prints for the labels in this folder and the scans of the three builds, unchanged. The tables above take from it the counts of calls checked and correct with their intervals, and the shares of recall with theirs. The script does not print the other figures. They are counted from the label files and the scans, over the rows whose `build` is `0.1.0-rc.5`:
+
+| Figure | How it is counted |
+| --- | --- |
+| Places in the code | The distinct paths and lines of a row's calls in `precision.tsv` |
+| Defaults, and the two with no mark | Calls whose note in `precision.tsv` starts with `default`; the two also have the words `wrong mark`. The figures without the defaults use the same interval |
+| Plain digests | `weak-now` calls whose note has the words `plain digest` |
+| Keys under 2048 bits | The five Jenkins calls named under the headline, and `UsageStatisticsTest` line 113 in test code. The figures that count them as wrong use the same interval |
+| Calls found and named, and the causes | The `found`, `named` and `cause` columns of `recall.tsv`, over the rows of kind `call`, by the role of the project |
+| Calls named only by a default | Rows of `recall.tsv` with `named` set to `yes` whose note has the word `default` |
+| What is reported for a call found but not named | The components at the call's line in the project's CBOM |
+| The six first projects without CAS | The script's weighted shares, with CAS left out |
 
 ## What is measured
 
@@ -164,7 +301,7 @@ Counted apart, by kind, and not in recall:
 - Recall covers the files the text searches match. Crypto reached only through a project's own wrapper classes in other files is outside it.
 - Where a project passes algorithm names through fields or parameters, "found" is high and "named" much lower. Both are reported.
 - Every result names the Shorline build and each project's commit.
-- **The tables end with a receipt:** the SHA-256 of `score.py`, `projects.tsv`, each label file and, with `--scans`, each binary and scan in the folders given. The same files give the same tables, so anyone holding them can tell the tables are theirs. Text files are hashed with CRLF line ends read as LF, as git stores them. A scan run again with the same binary at the same commit gives the same SARIF file. The CBOM's hash leaves out its serial number and timestamp, which change on every scan, and is taken over its JSON with sorted keys and no spaces.
+- **The tables in [results.md](results.md) end with a receipt:** the SHA-256 of `score.py`, `projects.tsv`, each label file and, with `--scans`, each binary and scan in the folders given. The same files give the same tables, so anyone holding them can tell the tables are theirs. Text files are hashed with CRLF line ends read as LF, as git stores them. A scan run again with the same binary at the same commit gives the same SARIF file. The CBOM's hash leaves out its serial number and timestamp, which change on every scan, and is taken over its JSON with sorted keys and no spaces.
 
 ## Changes after the first scan
 
@@ -179,7 +316,7 @@ The first new projects were scanned on 12 Dec 2026. What changed in this method 
 | 15 Dec 2026 | Keys built from bytes are left out, and `tls` is a kind of its own whose retired versions are checked for precision | Shorline now lists both |
 | 15 Dec 2026 | CAS moves from `reserve` to `first` | Its first scan showed that Shorline did not read `import module java.base;`, which led to a fix. Before the fix, its alerts were counted, its code was searched for such imports and for `getInstance` calls, and short fragments of 17 files were read, but not the source behind any alert. The same fix came with a new grammar for Java, which changed no result in the other projects |
 | 15 Dec 2026 | What a `reserve` is for | It was to be scanned only if the held-back projects fell short. Later fixes changed how every algorithm name is read, so Tomcat was scanned to check them on code they were not made for. Its alerts had been counted, and one of its calls that can pass several names had been read, before the rules on several names were written |
-| 15 Dec 2026 | The headline stays with the held-back projects, scanned again | The fixes since their first scan were made for gaps found in other projects. They are no longer unseen, though, so the row says that this is their second scan |
+| 15 Dec 2026 | The headline stays with the held-back projects, scanned again | The fixes since their first scan were made for gaps found in other projects. They are no longer unseen, though: they were scanned with each fix in between. So the results say that this is the second time they are measured |
 | 15 Dec 2026 | In Tomcat and CAS, 12 of the 38 files were read for recall after Shorline's output for their drawn calls had been seen, and five long files were read by crypto keywords and not line by line | The calls drawn for precision were labeled before the files were read. This departs from step 3 of recall. A text search of all 38 files for the forms of call that count found none missing from the list |
 | 15 Dec 2026 | The second labels for 0.1.0-rc.5 were made twice, and the second set is the one kept | The first time, the notes the second labeler started from held the results of the earlier rounds: full agreement, and no alert labeled `wrong` outside test code in the new projects. That could have nudged the labels toward `correct`. The pass was made again in a session that started with no results and no labels, from blank sheets, these rules and the projects' source. Both sets agree with the first labels on every call |
 | 15 Dec 2026 | The second rule on verdicts names a hash the code runs itself before a construction | Both second passes asked which rule covers SHA-1 that Elytron's `ScramDigestPasswordImpl` runs on a long password before using it as an HMAC key. Both labelers had read it as a plain digest, and the rule now says so; it changed no label |
@@ -215,6 +352,10 @@ The first new projects were scanned on 12 Dec 2026. What changed in this method 
    ```sh
    python3 accuracy/score.py score --scans ../accuracy-run/scans-0.1.0-rc.2
    ```
+
+[results.md](results.md) is the output of step 6 for the labels in this folder, with the scans of 0.1.0-rc.2, 0.1.0-rc.3 and 0.1.0-rc.5. `test_score.py` fails when it no longer gives the hashes of the script, the projects and the label files, so it is made again after any change to them.
+
+The binaries named in it are the Windows releases. A binary for another system has another SHA-256 and should give the same scans: the Linux binary of 0.1.0-rc.5 gave the same SARIF and CBOM hashes for the three projects scanned with it, MINA SSHD, PDFBox and WildFly Elytron.
 
 The scripts need bash, git and Python 3.10 or later, with no packages. `python3 accuracy/test_score.py` runs the tests of `score.py`.
 

@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -599,6 +600,15 @@ class ScoreTest(Fixture):
         self.assertNotIn("The binary of", out)
         self.assertIn("holds no binary.sha256", err)
 
+    def test_a_group_with_no_calls_says_so_and_the_tables_end_with_one_line_break(self):
+        self.label()
+        code, out, err = run(*self.common(), "score")
+        self.assertEqual(code, 0, err)
+        self.assertIn("## weak-now calls outside test code that the draw did not pick\n\nNone.\n\n## Details", out)
+        self.assertIn("## Precision of calls that alert, outside test code\n\n| Projects | Build |", out)
+        self.assertTrue(out.endswith("|\n"), out[-40:])
+        self.assertFalse(out.endswith("\n\n"))
+
     def test_a_file_that_holds_no_hash_stops_the_receipt(self):
         self.label()
         (self.scans / "binary.sha256").write_text("not a hash\n", encoding="utf-8")
@@ -781,6 +791,19 @@ class ScoreTest(Fixture):
         code, _, err = run(*self.common(), "score", "--scans", self.scans)
         self.assertEqual(code, 1)
         self.assertIn(f"{SEAL}:5 is marked found=no, but the scan of 9.9.9 has there", err)
+
+
+class ResultsTest(unittest.TestCase):
+    def test_results_md_gives_the_hashes_of_the_files_beside_it(self):
+        """results.md is score.py's output for this folder. A later change to
+        the script, the projects or a label file must come with a new one."""
+        here = pathlib.Path(score.__file__).resolve().parent
+        results = (here / "results.md").read_text(encoding="utf-8")
+        given = dict(re.findall(r"^\| `([^`]+)` \| `([0-9a-f]{64})` \|$", results[results.index("## Inputs"):], re.M))
+        files = [here / "score.py", here / "projects.tsv", *score.label_paths(here / "labels").values()]
+        for path in files:
+            title = path.name if path.parent == here else f"labels/{path.name}"
+            self.assertEqual(given.get(title), sha(path), f"results.md is not the output for {title}: make it again")
 
 
 class MathTest(unittest.TestCase):

@@ -617,9 +617,8 @@ def precision_tables(rows, projects, out):
     builds = sorted({row["build"] for row in rows})
     for group in GROUPS:
         out.append(f"## {titles[group]}\n")
-        out.append("| Projects | Build | Checked | Correct | Precision | 95% interval |")
-        out.append("| --- | --- | ---: | ---: | ---: | --- |")
         labeled = [row for row in rows if row["group"] == group and row["final"]]
+        lines = []
         for build in builds:
             for title, names in pools(projects) + [(name, [name]) for name in projects]:
                 chosen = [row for row in labeled if row["build"] == build and row["project"] in names]
@@ -630,7 +629,14 @@ def precision_tables(rows, projects, out):
                 pooled = len(names) > 1
                 share = percent(right / total) if total >= LEAST_FOR_PERCENT else "-"
                 bounds = interval(wilson(right, total)) if pooled and total >= LEAST_FOR_PERCENT else "-"
-                out.append(f"| {title} | {build} | {total} | {right} | {share} | {bounds} |")
+                lines.append(f"| {title} | {build} | {total} | {right} | {share} | {bounds} |")
+        if lines:
+            out.append("| Projects | Build | Checked | Correct | Precision | 95% interval |")
+            out.append("| --- | --- | ---: | ---: | ---: | --- |")
+            out.extend(lines)
+        else:
+            # A header with no rows would not say whether rows are missing.
+            out.append("None.")
         out.append("")
     out.append("## Details of the calls checked\n")
     out.append("| Build | Right | Wrong | Not reported |")
@@ -1061,7 +1067,7 @@ def score(args):
     recall_tables(read_files, recall, projects, scanned, out)
     agreement_tables(precision, second_precision, recall, second_files, second_recall, out, warnings)
     receipt(args, projects, out, warnings)
-    print("\n".join(out).rstrip() + "\n")
+    print("\n".join(out).rstrip())
     for warning in warnings:
         print(f"warning: {warning}", file=sys.stderr)
 
