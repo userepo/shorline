@@ -1,0 +1,70 @@
+project	build	earlier	change	path	line	symbol	algorithm	sarif_rule	mark	before	should	name	note
+keycloak	0.3.0-rc.1	0.2.0-rc.1	compared										
+keycloak	0.3.0-rc.1	0.2.0-rc.1	new	services/src/main/java/org/keycloak/keys/GeneratedMlDsaKeyProviderFactory.java	131	KeyPairGenerator.getInstance	ML-DSA-65	fine	default			-	
+keycloak	0.3.0-rc.1	0.2.0-rc.1	new	core/src/main/java/org/keycloak/jose/jws/crypto/HashUtils.java	59	MessageDigest.getInstance	SHA-256	fine	default			-	
+keycloak	0.3.0-rc.1	0.2.0-rc.1	unclear	services/src/main/java/org/keycloak/protocol/oidc/mappers/SHA256PairwiseSubMapper.java	90	MessageDigest.getInstance	SHA-256	fine	unclear	unclear		-	
+keycloak	0.3.0-rc.1	0.2.0-rc.1	new	core/src/main/java/org/keycloak/jose/jws/crypto/HashUtils.java	59	MessageDigest.getInstance	SHA-384	fine	default			-	
+keycloak	0.3.0-rc.1	0.2.0-rc.1	new	model/jpa/src/main/java/org/keycloak/storage/jpa/JpaHashUtils.java	44	MessageDigest.getInstance	SHA-512	fine	plain			-	
+keycloak	0.3.0-rc.1	0.2.0-rc.1	new	services/src/main/java/org/keycloak/broker/oidc/AbstractOAuth2IdentityProvider.java	975	new SecretKeySpec	HS256 key	unknown	default				
+web3j	0.3.0-rc.1	0.2.0-rc.1	compared										
+jjwt	0.3.0-rc.1	0.2.0-rc.1	compared										
+jjwt	0.3.0-rc.1	0.2.0-rc.1	new	impl/src/main/java/io/jsonwebtoken/impl/security/ConcatKDF.java	156	new SecretKeySpec	AES key	fine	plain				
+jjwt	0.3.0-rc.1	0.2.0-rc.1	new	impl/src/main/java/io/jsonwebtoken/impl/security/HmacAesAeadAlgorithm.java	100	new SecretKeySpec	AES key	fine	plain				
+jjwt	0.3.0-rc.1	0.2.0-rc.1	new	impl/src/main/java/io/jsonwebtoken/impl/security/HmacAesAeadAlgorithm.java	176	new SecretKeySpec	AES key	fine	plain				
+jjwt	0.3.0-rc.1	0.2.0-rc.1	new	impl/src/main/java/io/jsonwebtoken/impl/security/Pbes2HsAkwAlgorithm.java	130	new SecretKeySpec	AES key	fine	plain				
+spring-security	0.3.0-rc.1	0.2.0-rc.1	compared										
+spring-security	0.3.0-rc.1	0.2.0-rc.1	new	crypto/src/main/java/org/springframework/security/crypto/password/Pbkdf2PasswordEncoder.java	174	SecretKeyFactory.getInstance	PBKDF2-HMAC-SHA1	fine	plain			-	
+spring-security	0.3.0-rc.1	0.2.0-rc.1	new	crypto/src/main/java/org/springframework/security/crypto/password/Pbkdf2PasswordEncoder.java	228	SecretKeyFactory.getInstance	PBKDF2-HMAC-SHA1	fine	plain			-	
+spring-security	0.3.0-rc.1	0.2.0-rc.1	new	crypto/src/main/java/org/springframework/security/crypto/password/Pbkdf2PasswordEncoder.java	174	SecretKeyFactory.getInstance	PBKDF2-HMAC-SHA256	fine	plain			-	
+spring-security	0.3.0-rc.1	0.2.0-rc.1	new	crypto/src/main/java/org/springframework/security/crypto/password/Pbkdf2PasswordEncoder.java	228	SecretKeyFactory.getInstance	PBKDF2-HMAC-SHA256	fine	plain			-	
+spring-security	0.3.0-rc.1	0.2.0-rc.1	new	crypto/src/main/java/org/springframework/security/crypto/password/Pbkdf2PasswordEncoder.java	174	SecretKeyFactory.getInstance	PBKDF2-HMAC-SHA512	fine	plain			-	
+spring-security	0.3.0-rc.1	0.2.0-rc.1	new	crypto/src/main/java/org/springframework/security/crypto/password/Pbkdf2PasswordEncoder.java	228	SecretKeyFactory.getInstance	PBKDF2-HMAC-SHA512	fine	plain			-	
+spring-security	0.3.0-rc.1	0.2.0-rc.1	new	web/src/main/java/org/springframework/security/web/authentication/rememberme/TokenBasedRememberMeServices.java	186	MessageDigest.getInstance	SHA-256	fine	plain			-	
+spring-security	0.3.0-rc.1	0.2.0-rc.1	new	web/src/main/java/org/springframework/security/web/authentication/rememberme/TokenBasedRememberMeServices.java	202	MessageDigest.getInstance	SHA-256	fine	plain			-	
+kafka	0.3.0-rc.1	0.2.0-rc.1	compared										
+mina-sshd	0.3.0-rc.1	0.2.0-rc.1	compared										
+cxf	0.3.0-rc.1	0.2.0-rc.1	compared										
+cxf	0.3.0-rc.1	0.2.0-rc.1	new	core/src/main/java/org/apache/cxf/common/util/MessageDigestInputStream.java	34	MessageDigest.getInstance	SHA-256	fine	plain			-	
+cxf	0.3.0-rc.1	0.2.0-rc.1	new	rt/transports/http-jetty/src/main/java/org/apache/cxf/transport/http_jetty/JettyHTTPServerEngine.java	911	SSLContext.getInstance	TLS	unknown	default				
+cxf	0.3.0-rc.1	0.2.0-rc.1	new	rt/transports/http-jetty/src/main/java/org/apache/cxf/transport/http_jetty/JettyHTTPServerEngine.java	912	SSLContext.getInstance	TLS	unknown	default				
+pdfbox	0.3.0-rc.1	0.2.0-rc.1	compared										
+pdfbox	0.3.0-rc.1	0.2.0-rc.1	new	pdfbox/src/main/java/org/apache/pdfbox/pdmodel/encryption/StandardSecurityHandler.java	1225	MessageDigest.getInstance	SHA-256	fine	plain			-	
+pdfbox	0.3.0-rc.1	0.2.0-rc.1	new	pdfbox/src/main/java/org/apache/pdfbox/pdmodel/encryption/StandardSecurityHandler.java	1225	MessageDigest.getInstance	SHA-384	fine	plain			-	
+pdfbox	0.3.0-rc.1	0.2.0-rc.1	new	pdfbox/src/main/java/org/apache/pdfbox/pdmodel/encryption/StandardSecurityHandler.java	1225	MessageDigest.getInstance	SHA-512	fine	plain			-	
+wildfly-elytron	0.3.0-rc.1	0.2.0-rc.1	compared										
+wildfly-elytron	0.3.0-rc.1	0.2.0-rc.1	new	sasl/digest/src/main/java/org/wildfly/security/sasl/digest/AbstractDigestMechanism.java	477	Mac.getInstance	HMAC-MD5	fine	plain			-	
+jenkins	0.3.0-rc.1	0.2.0-rc.1	compared										
+netty	0.3.0-rc.1	0.2.0-rc.1	compared										
+netty	0.3.0-rc.1	0.2.0-rc.1	new	handler/src/main/java/io/netty/handler/ssl/JdkAlpnSslUtils.java	48	SSLContext.getInstance	TLS	unknown	plain				
+netty	0.3.0-rc.1	0.2.0-rc.1	new	handler/src/main/java/io/netty/handler/ssl/JdkSslClientContext.java	299	SSLContext.getInstance	TLS	unknown	plain				
+netty	0.3.0-rc.1	0.2.0-rc.1	new	handler/src/main/java/io/netty/handler/ssl/JdkSslClientContext.java	300	SSLContext.getInstance	TLS	unknown	plain				
+netty	0.3.0-rc.1	0.2.0-rc.1	new	handler/src/main/java/io/netty/handler/ssl/JdkSslServerContext.java	84	SSLContext.getInstance	TLS	unknown	plain				
+netty	0.3.0-rc.1	0.2.0-rc.1	new	handler/src/main/java/io/netty/handler/ssl/JdkSslServerContext.java	332	SSLContext.getInstance	TLS	unknown	plain				
+netty	0.3.0-rc.1	0.2.0-rc.1	new	handler/src/main/java/io/netty/handler/ssl/JdkSslServerContext.java	333	SSLContext.getInstance	TLS	unknown	plain				
+netty	0.3.0-rc.1	0.2.0-rc.1	new	handler/src/main/java/io/netty/handler/ssl/SslUtils.java	253	SSLContext.getInstance	TLS 1.2	unknown	plain				
+netty	0.3.0-rc.1	0.2.0-rc.1	new	handler/src/main/java/io/netty/handler/ssl/SslUtils.java	255	SSLContext.getInstance	TLS 1.2	unknown	plain				
+netty	0.3.0-rc.1	0.2.0-rc.1	new	handler/src/main/java/io/netty/handler/ssl/SslUtils.java	253	SSLContext.getInstance	TLS 1.3	unknown	plain				
+netty	0.3.0-rc.1	0.2.0-rc.1	new	handler/src/main/java/io/netty/handler/ssl/SslUtils.java	255	SSLContext.getInstance	TLS 1.3	unknown	plain				
+nifi	0.3.0-rc.1	0.2.0-rc.1	compared										
+nifi	0.3.0-rc.1	0.2.0-rc.1	mark	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-key-service/src/main/java/org/apache/nifi/key/service/reader/EncryptedPrivateKeyDecryptor.java	129	SecretKeyFactory.getInstance	PBKDF2-HMAC-SHA1	fine	plain	default		-	
+nifi	0.3.0-rc.1	0.2.0-rc.1	new	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-key-service/src/main/java/org/apache/nifi/key/service/reader/EncryptedPrivateKeyDecryptor.java	129	SecretKeyFactory.getInstance	PBKDF2-HMAC-SHA224	fine	plain			-	
+nifi	0.3.0-rc.1	0.2.0-rc.1	new	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-key-service/src/main/java/org/apache/nifi/key/service/reader/EncryptedPrivateKeyDecryptor.java	129	SecretKeyFactory.getInstance	PBKDF2-HMAC-SHA256	fine	plain			-	
+nifi	0.3.0-rc.1	0.2.0-rc.1	new	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-key-service/src/main/java/org/apache/nifi/key/service/reader/EncryptedPrivateKeyDecryptor.java	129	SecretKeyFactory.getInstance	PBKDF2-HMAC-SHA384	fine	plain			-	
+nifi	0.3.0-rc.1	0.2.0-rc.1	new	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-key-service/src/main/java/org/apache/nifi/key/service/reader/EncryptedPrivateKeyDecryptor.java	129	SecretKeyFactory.getInstance	PBKDF2-HMAC-SHA512	fine	plain			-	
+nifi	0.3.0-rc.1	0.2.0-rc.1	new	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-key-service/src/main/java/org/apache/nifi/key/service/reader/EncryptedPrivateKeyDecryptor.java	129	SecretKeyFactory.getInstance	PBKDF2-HMAC-SHA512/224	fine	plain			-	
+nifi	0.3.0-rc.1	0.2.0-rc.1	new	nifi-extension-bundles/nifi-standard-services/nifi-key-service-bundle/nifi-key-service/src/main/java/org/apache/nifi/key/service/reader/EncryptedPrivateKeyDecryptor.java	129	SecretKeyFactory.getInstance	PBKDF2-HMAC-SHA512/256	fine	plain			-	
+nifi	0.3.0-rc.1	0.2.0-rc.1	new	nifi-framework-bundle/nifi-framework/nifi-web/nifi-web-security/src/main/java/org/apache/nifi/web/security/oidc/authentication/StandardOidcIdTokenDecoderFactory.java	141	new SecretKeySpec	HMAC-SHA256 key	fine	plain				
+nifi	0.3.0-rc.1	0.2.0-rc.1	new	nifi-framework-bundle/nifi-framework/nifi-web/nifi-web-security/src/main/java/org/apache/nifi/web/security/oidc/authentication/StandardOidcIdTokenDecoderFactory.java	141	new SecretKeySpec	HMAC-SHA384 key	fine	plain				
+nifi	0.3.0-rc.1	0.2.0-rc.1	new	nifi-framework-bundle/nifi-framework/nifi-web/nifi-web-security/src/main/java/org/apache/nifi/web/security/oidc/authentication/StandardOidcIdTokenDecoderFactory.java	141	new SecretKeySpec	HMAC-SHA512 key	fine	plain				
+tomcat	0.3.0-rc.1	0.2.0-rc.1	compared										
+tomcat	0.3.0-rc.1	0.2.0-rc.1	new	java/org/apache/tomcat/util/net/jsse/PEMFile.java	591	Cipher.getInstance	AES-CBC-PKCS5	fine	plain			-	
+tomcat	0.3.0-rc.1	0.2.0-rc.1	new	java/org/apache/tomcat/util/net/jsse/PEMFile.java	630	KeyFactory.getInstance	ML-DSA	fine	plain			-	
+tomcat	0.3.0-rc.1	0.2.0-rc.1	new	java/org/apache/catalina/realm/SecretKeyCredentialHandler.java	73	SecretKeyFactory.getInstance	PBKDF2-HMAC-SHA1	fine	default			-	
+tomcat	0.3.0-rc.1	0.2.0-rc.1	new	java/org/apache/tomcat/util/security/ConcurrentMessageDigest.java	179	MessageDigest.getInstance	SHA-256	fine	default			-	
+tomcat	0.3.0-rc.1	0.2.0-rc.1	new	java/org/apache/tomcat/util/net/jsse/PEMFile.java	588	new SecretKeySpec	3DES key	weak-now	plain				
+tomcat	0.3.0-rc.1	0.2.0-rc.1	new	java/org/apache/tomcat/util/net/jsse/PEMFile.java	588	new SecretKeySpec	AES key	fine	plain				
+cas	0.3.0-rc.1	0.2.0-rc.1	compared										
+wxjava	0.3.0-rc.1	0.2.0	compared										
+hutool	0.3.0-rc.1	0.2.0	compared										
+hutool	0.3.0-rc.1	0.2.0	new	hutool-core/src/main/java/cn/hutool/core/net/SSLContextBuilder.java	119	SSLContext.getInstance	TLS	unknown	default				
+shardingsphere	0.3.0-rc.1	0.2.0	compared										
