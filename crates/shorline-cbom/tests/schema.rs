@@ -131,6 +131,9 @@ fn every_family() -> Vec<Finding> {
         finding(49, Algorithm::Xtea, plain()),
         finding(50, Algorithm::Rc5, plain()),
         finding(51, Algorithm::Xdh, curve("X25519")),
+        finding(52, Algorithm::Srp, plain()),
+        finding(53, Algorithm::JPake, bits(2048)),
+        finding(54, Algorithm::EcJPake, plain()),
     ];
     let unresolved = Finding::new(
         RuleId::new("java/jca/get-instance"),
@@ -233,7 +236,7 @@ fn an_empty_document_passes_the_official_schema() {
 fn a_document_with_every_family_passes_the_official_schema() {
     let document = document(&every_family(), &full_options());
 
-    assert_eq!(document["components"].as_array().unwrap().len(), 52);
+    assert_eq!(document["components"].as_array().unwrap().len(), 55);
     assert_eq!(schema_errors(&document), Vec::<String>::new());
 }
 
@@ -354,7 +357,7 @@ fn a_document_with_libraries_passes_the_official_schema() {
 
     let document = document(&findings, &full_options());
 
-    assert_eq!(document["components"].as_array().unwrap().len(), 52 + 4);
+    assert_eq!(document["components"].as_array().unwrap().len(), 55 + 4);
     assert_eq!(schema_errors(&document), Vec::<String>::new());
 }
 

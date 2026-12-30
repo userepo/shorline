@@ -718,13 +718,13 @@ impl Analyzer {
             std::mem::take(&mut imports.written),
         );
         let beside = class_files.beside(path, imports.package.as_deref());
-        let meanings: Vec<Vec<Meaning>> = self
+        let meanings: Vec<Vec<ClassMeaning>> = self
             .rules
             .iter()
             .map(|rule| {
                 rule.classes
                     .iter()
-                    .map(|class| Meaning::read(class, &imports, &declared, &beside))
+                    .map(|class| ClassMeaning::read(class, &imports, &declared, &beside))
                     .collect()
             })
             .collect();
@@ -958,9 +958,12 @@ impl Analyzer {
         }
     }
 
-    /// Every class some rule matches.
+    /// Every class some rule matches, and the classes around them.
     fn classes(&self) -> impl Iterator<Item = &ClassName> {
-        self.rules.iter().flat_map(|rule| &rule.classes)
+        self.rules
+            .iter()
+            .flat_map(|rule| &rule.classes)
+            .flat_map(|class| std::iter::once(class).chain(class.outer.as_deref()))
     }
 
     /// `node` as a call, when it is made on something and its method is
@@ -1030,7 +1033,7 @@ impl Analyzer {
     fn matching<'tree>(
         &self,
         candidate: Candidate<'tree>,
-        meanings: &[Vec<Meaning>],
+        meanings: &[Vec<ClassMeaning>],
         source: &[u8],
     ) -> Option<Match<'tree>> {
         self.rules
@@ -1132,7 +1135,7 @@ impl<'tree> File<'_, 'tree> {
         };
 
         let symbol = match (&rule.target, found.candidate.method) {
-            (Target::New, Some(_)) => format!("{}.{FACTORY_METHOD}", class.simple),
+            (Target::New, Some(_)) => format!("{}.{FACTORY_METHOD}", class.short),
             _ => rule.symbol(class),
         };
         let mut finding = Finding::new(rule.id.clone(), rule.kind, self.location(node), confidence)
@@ -3039,11 +3042,15 @@ impl Meaning {
             .peekable();
         let is_imported = if same_named.peek().is_some() {
             same_named.any(|import| *import == class.full)
+        } else if imports.static_single.contains(&class.full) {
+            true
         } else {
             // In the class's own package, the one declared beside is it.
             let is_hidden = beside.contains(class.simple.as_str())
-                && imports.package.as_ref() != Some(&class.package);
-            !is_hidden && imports.on_demand.contains(&class.package)
+                && imports.package.as_ref() != Some(&class.within);
+            !is_hidden
+                && (imports.on_demand.contains(&class.within)
+                    || imports.static_on_demand.contains(&class.within))
         };
         if !is_imported {
             return Self::Everywhere(false);
@@ -3080,24 +3087,54 @@ impl Meaning {
     }
 }
 
+/// Where in one file the names of a class a rule matches mean that class.
+#[derive(Debug)]
+struct ClassMeaning {
+    /// Its simple name.
+    own: Meaning,
+    /// For a nested class, the simple name of the class around it: where
+    /// `Keccak` is BouncyCastle's, `Keccak.Digest256` is too.
+    outer: Option<Meaning>,
+}
+
+impl ClassMeaning {
+    fn read(
+        class: &ClassName,
+        imports: &Imports,
+        declared: &[Declared],
+        beside: &HashSet<&str>,
+    ) -> Self {
+        let read = |class| Meaning::read(class, imports, declared, beside);
+        Self {
+            own: read(class),
+            outer: class.outer.as_deref().map(read),
+        }
+    }
+}
+
 /// Whether `candidate` is made on, or constructs, `class`.
 fn names_class(
     candidate: &Candidate<'_>,
     class: &ClassName,
-    meaning: &Meaning,
+    meaning: &ClassMeaning,
     source: &[u8],
 ) -> bool {
     let written = candidate.class;
-    let by_simple_name = || {
-        is_text(written, &class.simple, source) && meaning.holds_at(&candidate.node.byte_range())
+    let place = candidate.node.byte_range();
+    let is_dotted = match written.kind() {
+        "identifier" | "type_identifier" => {
+            return is_text(written, &class.simple, source) && meaning.own.holds_at(&place);
+        }
+        "field_access" => is_dotted_name,
+        "scoped_type_identifier" => is_dotted_type,
+        _ => return false,
     };
-    match written.kind() {
-        "identifier" | "type_identifier" => by_simple_name(),
-        // `javax.crypto.Cipher.getInstance(…)`, the class written in full.
-        "field_access" => is_dotted_name(written, &class.full, source),
-        "scoped_type_identifier" => is_dotted_type(written, &class.full, source),
-        _ => false,
-    }
+    // `javax.crypto.Cipher.getInstance(…)`, the class written in full, or
+    // `new Keccak.Digest256()`, from the class around it on.
+    let outer = meaning.outer.as_ref();
+    is_dotted(written, &class.full, source)
+        || (outer.is_some_and(|outer| outer.holds_at(&place))
+            && is_dotted(written, &class.short, source))
 }
 
 /// Whether `node` spells the dotted name `name`, such as `javax.crypto.Cipher`.
@@ -3151,12 +3188,15 @@ fn is_dotted_type(node: Node<'_>, name: &str, source: &[u8]) -> bool {
 }
 
 /// The two parts of `Outer.Inner` as a type: what comes before the last
-/// dot, and the name after it. Annotations on the parts are skipped.
+/// dot, and the name after it. Annotations on the parts, and comments
+/// between them, are skipped.
 pub(crate) fn scoped_parts(node: Node<'_>) -> (Option<Node<'_>>, Option<Node<'_>>) {
     let mut walker = node.walk();
     let parts: Vec<Node<'_>> = node
         .named_children(&mut walker)
-        .filter(|child| !matches!(child.kind(), "annotation" | "marker_annotation"))
+        .filter(|child| {
+            !child.is_extra() && !matches!(child.kind(), "annotation" | "marker_annotation")
+        })
         .collect();
     match parts.as_slice() {
         [prefix, last] => (Some(*prefix), Some(*last)),
@@ -3243,12 +3283,17 @@ struct Imports {
     package: Option<String>,
     /// Every import but those of modules, `static` ones too.
     written: Vec<Import>,
-    /// `import javax.crypto.Cipher;` as `javax.crypto.Cipher`. One of a
-    /// `static` member is not here: no class a rule names is a member.
+    /// `import javax.crypto.Cipher;` as `javax.crypto.Cipher`.
     single: Vec<String>,
     /// `import javax.crypto.*;` as `javax.crypto`, and the packages that
     /// the modules imported bring in.
     on_demand: Vec<String>,
+    /// `import static org.example.Outer.Inner;` as `org.example.Outer.Inner`.
+    /// It can name a class nested in another, or a method or field alone, so
+    /// unlike `single` it does not say that a class of that name is no other.
+    static_single: Vec<String>,
+    /// `import static org.example.Outer.*;` as `org.example.Outer`.
+    static_on_demand: Vec<String>,
 }
 
 impl Imports {
@@ -3321,11 +3366,13 @@ impl Imports {
                             (true, true) => ImportKind::StaticOnDemand,
                         },
                     });
-                    match (is_static, is_on_demand) {
-                        (true, _) => {}
-                        (false, true) => imports.on_demand.push(name),
-                        (false, false) => imports.single.push(name),
-                    }
+                    let names = match (is_static, is_on_demand) {
+                        (false, false) => &mut imports.single,
+                        (false, true) => &mut imports.on_demand,
+                        (true, false) => &mut imports.static_single,
+                        (true, true) => &mut imports.static_on_demand,
+                    };
+                    names.push(name);
                 }
             }
         }
@@ -4068,6 +4115,186 @@ mod tests {
         let spaced = "class A { Object a() throws Exception {\n\
                       return javax . crypto\n    .Cipher.getInstance(\"AES\"); } }\n";
         assert_eq!(seen(spaced), [named("AES", 2)]);
+    }
+
+    #[test]
+    fn a_nested_class_matches_however_java_lets_a_file_name_it() {
+        const DIGESTS: &str = "org.bouncycastle.jcajce.provider.digest";
+        let symbols = |head: &str, body: &str| -> Vec<String> {
+            let source = format!("{head}\nclass A {{ Object a() {{ return {body}; }} }}\n");
+            let scan = scan(&source);
+            assert!(!scan.syntax_errors, "{source}");
+            let findings = scan.findings.into_iter();
+            findings.filter_map(|finding| finding.symbol).collect()
+        };
+        for (import, written) in [
+            (format!("import {DIGESTS}.Keccak;"), "Keccak.Digest256"),
+            (format!("import {DIGESTS}.*;"), "Keccak.Digest256"),
+            (format!("import {DIGESTS}.Keccak.Digest256;"), "Digest256"),
+            (format!("import {DIGESTS}.Keccak.*;"), "Digest256"),
+            (
+                format!("import static {DIGESTS}.Keccak.Digest256;"),
+                "Digest256",
+            ),
+            (format!("import static {DIGESTS}.Keccak.*;"), "Digest256"),
+            (
+                String::new(),
+                "org.bouncycastle.jcajce.provider.digest.Keccak.Digest256",
+            ),
+        ] {
+            // The name in a report is the same however the file writes it.
+            assert_eq!(
+                symbols(&import, &format!("new {written}()")),
+                ["new Keccak.Digest256"],
+                "{import}"
+            );
+            assert_eq!(
+                symbols(&import, &format!("{written}.newInstance()")),
+                ["Keccak.Digest256.newInstance"],
+                "{import}"
+            );
+        }
+
+        let none = [""; 0];
+        for (import, written) in [
+            (String::new(), "Keccak.Digest256"),
+            (format!("import {DIGESTS}.Keccak;"), "Digest256"),
+            (format!("import {DIGESTS}.*;"), "Digest256"),
+            (
+                format!("import {DIGESTS}.Keccak.Digest256;"),
+                "Keccak.Digest256",
+            ),
+            (format!("import {DIGESTS}.Keccak.*;"), "Keccak.Digest256"),
+            (
+                format!("import {DIGESTS}.Keccak;"),
+                "tools.Keccak.Digest256",
+            ),
+            (format!("import {DIGESTS}.Keccak;"), "Keccak.Digest256.Part"),
+            (format!("import {DIGESTS}.Keccak;"), "Blake2b.Digest256"),
+            ("import org.example.Keccak;".to_owned(), "Keccak.Digest256"),
+            (
+                format!("import {DIGESTS}.*;\nimport org.example.Keccak;"),
+                "Keccak.Digest256",
+            ),
+            (
+                format!("import {DIGESTS}.Keccak.*;\nimport org.example.Digest256;"),
+                "Digest256",
+            ),
+            (
+                "import static org.example.Keccak.Digest256;".to_owned(),
+                "Digest256",
+            ),
+        ] {
+            assert_eq!(
+                symbols(&import, &format!("new {written}()")),
+                none,
+                "{import} {written}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_comment_or_an_annotation_inside_a_class_name_is_skipped() {
+        let import = "import org.bouncycastle.jcajce.provider.digest.Keccak;";
+        for written in [
+            "Keccak . Digest256",
+            "Keccak./* 256 bits */Digest256",
+            "Keccak // 256 bits\n.Digest256",
+            "Keccak.@Deprecated Digest256",
+            "org.bouncycastle./* its own */jcajce.provider.digest.Keccak.Digest256",
+        ] {
+            assert_eq!(
+                names_seen(&format!(
+                    "{import}\nclass A {{ Object a() {{ return new {written}(); }} }}\n"
+                )),
+                ["KECCAK-256"],
+                "{written}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_class_around_a_nested_one_is_hidden_as_any_class_is() {
+        let import = "import org.bouncycastle.jcajce.provider.digest.Keccak;";
+        let made = "Object a() { return new Keccak.Digest256(); }";
+        let own = "static class Keccak { static class Digest256 {} }";
+        assert_eq!(
+            names_seen(&format!("{import}\nclass A {{ {made} }}\n")),
+            ["KECCAK-256"]
+        );
+        // Where the file's own is in scope, it is meant, and nowhere else.
+        assert_eq!(
+            names_seen(&format!("{import}\nclass A {{ {made} {own} }}\n")),
+            [""; 0]
+        );
+        assert_eq!(
+            names_seen(&format!(
+                "{import}\nclass A {{ {made} }}\nclass B {{ {own} }}\n"
+            )),
+            ["KECCAK-256"]
+        );
+
+        // A class of the package, in the file beside, hides one that comes
+        // with a package.
+        let analyzer = Analyzer::new().unwrap();
+        let class_files: ClassFiles = analyzer
+            .class_file(Path::new("Keccak.java"), || Ok(b"class Keccak {}".to_vec()))
+            .into_iter()
+            .collect();
+        let count = |import: &str| {
+            let source = format!("{import}\nclass A {{ {made} }}\n");
+            let scan = analyzer.scan(Path::new("A.java"), source.as_bytes(), &class_files);
+            scan.unwrap().findings.len()
+        };
+        assert_eq!(count(import), 1);
+        assert_eq!(
+            count("import org.bouncycastle.jcajce.provider.digest.*;"),
+            0
+        );
+    }
+
+    #[test]
+    fn a_static_import_of_the_same_name_does_not_hide_a_class() {
+        // It can bring in a field or a method, which hides no class.
+        let source = "import static org.example.Names.Cipher;\n\
+                      import javax.crypto.*;\n\
+                      class A { Object a() throws Exception { return Cipher.getInstance(\"AES\"); } }\n";
+        assert_eq!(seen(source), [named("AES", 3)]);
+    }
+
+    #[test]
+    fn key_agreement_from_a_password_is_named_and_its_digest_stays_apart() {
+        let source = r#"import org.bouncycastle.crypto.agreement.ecjpake.*;
+import org.bouncycastle.crypto.agreement.jpake.*;
+import org.bouncycastle.crypto.agreement.srp.*;
+import org.bouncycastle.crypto.digests.*;
+class A {
+    static final String FIRST = "SRP";
+    static final String SECOND = "J-PAKE";
+    void a() {
+        SRP6Client client = new SRP6Client();
+        client.init(SRP6StandardGroups.rfc5054_1024, new SHA1Digest(), random);
+        new SRP6Server();
+        new SRP6VerifierGenerator();
+        new JPAKEParticipant("tug", code, group, new SHA256Digest(), random);
+        new ECJPAKEParticipant("tug", code);
+    }
+}
+"#;
+        // `SRP` alone can mean anything, so the constant is not reported.
+        assert_eq!(
+            names_seen(source),
+            [
+                "J-PAKE",
+                "SRP",
+                "SHA-1",
+                "SRP",
+                "SRP",
+                "J-PAKE",
+                "SHA-256",
+                "EC-J-PAKE",
+            ]
+        );
     }
 
     #[test]
@@ -4873,9 +5100,9 @@ mod tests {
         );
         assert_eq!(
             ids.get(ids.len().saturating_sub(2)..),
-            Some(&["java/bc/blake2s-digest", "java/name-constant"][..])
+            Some(&["java/bc/provider-blake2b-256", "java/name-constant"][..])
         );
-        assert_eq!(ids.len(), 204);
+        assert_eq!(ids.len(), 214);
     }
 
     /// The reported name of each finding, with how sure it is and what kind it is.

@@ -313,6 +313,12 @@ rules/java/bc/ecies-key-encapsulation/Match.java
    10  java/bc/ecies-key-encapsulation  ECIES  primitive=kem  functions=[encapsulate,decapsulate]  verdict=quantum-vulnerable  confidence=high
        new ECIESKeyEncapsulation: new ECIESKeyEncapsulation(kdf, random)
 rules/java/bc/ecies-key-encapsulation/NoMatch.java
+rules/java/bc/ecjpake-participant/Match.java
+    9  java/bc/ecjpake-participant  EC-J-PAKE  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
+       new ECJPAKEParticipant: new ECJPAKEParticipant(id, code)
+   13  java/bc/ecjpake-participant  EC-J-PAKE  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
+       new ECJPAKEParticipant: new ECJPAKEParticipant(id, code, ECJPAKECurves.NIST_P256)
+rules/java/bc/ecjpake-participant/NoMatch.java
 rules/java/bc/ecmqv-basic-agreement/Match.java
     8  java/bc/ecmqv-basic-agreement  ECMQV  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
        new ECMQVBasicAgreement: new ECMQVBasicAgreement()
@@ -415,6 +421,18 @@ rules/java/bc/ethereum-ies-engine/Match.java
    16  java/bc/ethereum-ies-engine  DHIES  primitive=pke  functions=[encrypt,decrypt]  verdict=quantum-vulnerable  confidence=high
        new EthereumIESEngine: new EthereumIESEngine(new DHBasicAgreement(), kdf, mac, new byte[0])
 rules/java/bc/ethereum-ies-engine/NoMatch.java
+rules/java/bc/fips-aes-key-wrap/Match.java
+    8  java/bc/fips-aes-key-wrap  AES  primitive=block-cipher  functions=[encrypt,decrypt]  verdict=fine  confidence=high
+       new FipsAES.KeyWrapOperatorFactory: new FipsAES.KeyWrapOperatorFactory()
+rules/java/bc/fips-aes-key-wrap/NoMatch.java
+rules/java/bc/fips-ec-dh-agreement/Match.java
+    8  java/bc/fips-ec-dh-agreement  ECDH  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
+       new FipsEC.DHAgreementFactory: new FipsEC.DHAgreementFactory()
+rules/java/bc/fips-ec-dh-agreement/NoMatch.java
+rules/java/bc/fips-rsa-key-wrap/Match.java
+    8  java/bc/fips-rsa-key-wrap  RSA  primitive=pke  functions=[encrypt,decrypt]  verdict=quantum-vulnerable  confidence=high
+       new FipsRSA.KeyWrapOperatorFactory: new FipsRSA.KeyWrapOperatorFactory()
+rules/java/bc/fips-rsa-key-wrap/NoMatch.java
 rules/java/bc/gcm-block-cipher/Match.java
     9  java/bc/gcm-block-cipher  AES-GCM  primitive=ae  functions=[encrypt,decrypt]  verdict=fine  confidence=high
        GCMBlockCipher.newInstance: GCMBlockCipher.newInstance(AESEngine.newInstance())
@@ -529,6 +547,12 @@ rules/java/bc/jce-ec-named-curve-table/Match.java
     9  java/bc/jce-ec-named-curve-table  EC-secp521r1  primitive=unknown  functions=[]  verdict=quantum-vulnerable  confidence=high
        ECNamedCurveTable.getParameterSpec: ECNamedCurveTable.getParameterSpec("secp521r1")
 rules/java/bc/jce-ec-named-curve-table/NoMatch.java
+rules/java/bc/jpake-participant/Match.java
+    9  java/bc/jpake-participant  J-PAKE  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
+       new JPAKEParticipant: new JPAKEParticipant(id, code)
+   13  java/bc/jpake-participant  J-PAKE  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
+       new JPAKEParticipant: new JPAKEParticipant(id, code, JPAKEPrimeOrderGroups.NIST_3072)
+rules/java/bc/jpake-participant/NoMatch.java
 rules/java/bc/kdf1-bytes-generator/Match.java
    11  java/bc/kdf1-bytes-generator  KDF1-SHA256  primitive=kdf  functions=[keyderive]  verdict=fine  confidence=high
        new KDF1BytesGenerator: new KDF1BytesGenerator(new SHA256Digest())
@@ -677,6 +701,18 @@ rules/java/bc/poly1305/Match.java
    13  java/bc/poly1305  Poly1305  primitive=mac  functions=[tag]  verdict=fine  confidence=high
        new Poly1305: new Poly1305(new AESEngine())
 rules/java/bc/poly1305/NoMatch.java
+rules/java/bc/provider-blake2b-256/Match.java
+    9  java/bc/provider-blake2b-256  BLAKE2B-256  primitive=hash  functions=[digest]  verdict=unknown  confidence=high
+       new Blake2b.Blake2b256: new Blake2b.Blake2b256()
+   13  java/bc/provider-blake2b-256  BLAKE2B-256  primitive=hash  functions=[digest]  verdict=unknown  confidence=high
+       new Blake2b.Blake2b256: new org.bouncycastle.jcajce.provider.digest.Blake2b.Blake2b256()
+rules/java/bc/provider-blake2b-256/NoMatch.java
+rules/java/bc/provider-keccak-256/Match.java
+    9  java/bc/provider-keccak-256  KECCAK-256  primitive=hash  functions=[digest]  verdict=unknown  confidence=high
+       new Keccak.Digest256: new Keccak.Digest256()
+   13  java/bc/provider-keccak-256  KECCAK-256  primitive=hash  functions=[digest]  verdict=unknown  confidence=high
+       new Keccak.Digest256: new org.bouncycastle.jcajce.provider.digest.Keccak.Digest256()
+rules/java/bc/provider-keccak-256/NoMatch.java
 rules/java/bc/pss-signer/Match.java
    12  java/bc/pss-signer  SHA256withRSA-PSS  primitive=signature  functions=[sign,verify]  verdict=quantum-vulnerable  confidence=high
        new PSSSigner: new PSSSigner(new RSAEngine(), new SHA256Digest(), 32)
@@ -849,6 +885,18 @@ rules/java/bc/sntruprime-key-pair-generator/Match.java
    12  java/bc/sntruprime-key-pair-generator  SNTRUPRIME  primitive=kem  functions=[keygen]  verdict=unknown  confidence=high
        new SNTRUPrimeKeyPairGenerator: new SNTRUPrimeKeyPairGenerator()
 rules/java/bc/sntruprime-key-pair-generator/NoMatch.java
+rules/java/bc/srp6-client/Match.java
+    8  java/bc/srp6-client  SRP  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
+       new SRP6Client: new SRP6Client()
+rules/java/bc/srp6-client/NoMatch.java
+rules/java/bc/srp6-server/Match.java
+    8  java/bc/srp6-server  SRP  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
+       new SRP6Server: new SRP6Server()
+rules/java/bc/srp6-server/NoMatch.java
+rules/java/bc/srp6-verifier-generator/Match.java
+    8  java/bc/srp6-verifier-generator  SRP  primitive=key-agree  functions=[]  verdict=quantum-vulnerable  confidence=high
+       new SRP6VerifierGenerator: new SRP6VerifierGenerator()
+rules/java/bc/srp6-verifier-generator/NoMatch.java
 rules/java/bc/tea-engine/Match.java
     9  java/bc/tea-engine  TEA  primitive=block-cipher  functions=[encrypt,decrypt]  verdict=weak-now  confidence=high
        new TEAEngine: new TEAEngine()

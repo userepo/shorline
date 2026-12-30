@@ -115,10 +115,49 @@ pub(crate) enum Position {
 pub(crate) struct ClassName {
     /// The fully qualified class, such as `javax.crypto.Cipher`.
     pub(crate) full: String,
-    /// The class's package, such as `javax.crypto`.
-    pub(crate) package: String,
+    /// What the class is declared in: its package, such as `javax.crypto`,
+    /// or for a nested class the full name of the class around it.
+    pub(crate) within: String,
     /// The class's own name, such as `Cipher`.
     pub(crate) simple: String,
+    /// The name without its package: `Cipher`, or `Keccak.Digest256` for a
+    /// class nested in another. Reports name the class so.
+    pub(crate) short: String,
+    /// The class around a nested class.
+    pub(crate) outer: Option<Box<ClassName>>,
+}
+
+impl ClassName {
+    /// Splits `full` into its parts. By Java's convention a package is in
+    /// lower case and a class is not, which tells a class around another
+    /// from a package.
+    fn read(full: &str) -> Result<Self, String> {
+        let Some((within, simple)) = full.rsplit_once('.') else {
+            return Err(format!("class `{full}` is not fully qualified"));
+        };
+        if !full.split('.').all(is_identifier) {
+            return Err(format!("`{full}` is not a class name"));
+        }
+        let is_class = |name: &str| name.starts_with(|first: char| first.is_uppercase());
+        let outer = match within.rsplit_once('.') {
+            Some((_, around)) if is_class(around) => Some(Box::new(Self::read(within)?)),
+            _ => None,
+        };
+        if outer.as_ref().is_some_and(|outer| outer.outer.is_some()) {
+            return Err(format!("`{full}` is nested more than one class deep"));
+        }
+        let short = outer.as_ref().map_or_else(
+            || simple.to_owned(),
+            |outer| format!("{}.{simple}", outer.simple),
+        );
+        Ok(Self {
+            full: full.to_owned(),
+            within: within.to_owned(),
+            simple: simple.to_owned(),
+            short,
+            outer,
+        })
+    }
 }
 
 /// Where a rule finds its algorithm.
@@ -216,8 +255,8 @@ impl Rule {
     /// `Cipher.getInstance`, `new ECGenParameterSpec`.
     pub(crate) fn symbol(&self, class: &ClassName) -> String {
         match &self.target {
-            Target::Call { method } => format!("{}.{method}", class.simple),
-            Target::New => format!("new {}", class.simple),
+            Target::Call { method } => format!("{}.{method}", class.short),
+            Target::New => format!("new {}", class.short),
         }
     }
 
@@ -676,27 +715,18 @@ fn is_unrated_name(text: &str) -> bool {
             .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '-')
 }
 
-/// A rule's classes, each split into its package and its own name.
+/// A rule's classes, each split into its parts.
 fn read_classes(names: &[String]) -> Result<Vec<ClassName>, String> {
     if names.is_empty() {
         return Err("a rule needs at least one class".to_owned());
     }
     let mut classes: Vec<ClassName> = Vec::with_capacity(names.len());
-    for class in names {
-        let Some((package, simple)) = class.rsplit_once('.') else {
-            return Err(format!("class `{class}` is not fully qualified"));
-        };
-        if !class.split('.').all(is_identifier) {
-            return Err(format!("`{class}` is not a class name"));
+    for name in names {
+        let class = ClassName::read(name)?;
+        if classes.iter().any(|earlier| earlier.full == class.full) {
+            return Err(format!("`{name}` is listed twice"));
         }
-        if classes.iter().any(|earlier| earlier.full == *class) {
-            return Err(format!("`{class}` is listed twice"));
-        }
-        classes.push(ClassName {
-            full: class.clone(),
-            package: package.to_owned(),
-            simple: simple.to_owned(),
-        });
+        classes.push(class);
     }
     Ok(classes)
 }
@@ -790,7 +820,7 @@ mod tests {
         let [class] = rule.classes.as_slice() else {
             panic!("expected one class, got {:?}", rule.classes);
         };
-        assert_eq!(class.package, "javax.crypto");
+        assert_eq!(class.within, "javax.crypto");
         assert_eq!(class.simple, "Cipher");
         assert_eq!(rule.symbol(class), "Cipher.getInstance");
         assert_eq!(
@@ -872,6 +902,26 @@ mod tests {
     fn a_class_without_a_package_is_refused() {
         let text = CIPHER.replace("javax.crypto.Cipher", "Cipher");
         assert_eq!(reason(&text), "class `Cipher` is not fully qualified");
+    }
+
+    #[test]
+    fn a_nested_class_is_read_with_the_class_around_it() {
+        let class = ClassName::read("org.example.Outer.Inner").unwrap();
+        assert_eq!(class.within, "org.example.Outer");
+        assert_eq!(class.simple, "Inner");
+        assert_eq!(class.short, "Outer.Inner");
+        let outer = class.outer.unwrap();
+        assert_eq!(outer.full, "org.example.Outer");
+        assert_eq!(outer.within, "org.example");
+        assert_eq!(outer.short, "Outer");
+        assert_eq!(outer.outer, None);
+
+        let plain = ClassName::read("org.example.Outer").unwrap();
+        assert_eq!(plain.short, "Outer");
+        assert_eq!(plain.outer, None);
+
+        let deeper = ClassName::read("org.example.Outer.Inner.Core").unwrap_err();
+        assert!(deeper.contains("more than one class deep"), "{deeper}");
     }
 
     #[test]

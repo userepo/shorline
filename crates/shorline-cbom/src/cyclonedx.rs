@@ -193,8 +193,8 @@ pub enum WriteError {
 ///   transition dates; for DSA, that NIST no longer approves it for new
 ///   signatures; for RSA signatures in the X9.31 format and RSA encryption
 ///   with PKCS #1 v1.5 padding, that NIST no longer approves them; for
-///   X25519, X448, ElGamal, DHIES, ECIES, ECNR and SM2, that NIST does not
-///   approve them.
+///   X25519, X448, SRP, J-PAKE, ElGamal, DHIES, ECIES, ECNR and SM2, that
+///   NIST does not approve them.
 /// - `shorline:nist-note`: when NIST retires SHA-1, on an algorithm that
 ///   uses it and is fine, such as an HMAC. A key carries none.
 /// - `shorline:confidence`: the highest confidence among the findings. A
@@ -871,6 +871,9 @@ fn nist_quantum_security_level(
         | Algorithm::Xdh
         | Algorithm::Mqv
         | Algorithm::Ecmqv
+        | Algorithm::Srp
+        | Algorithm::JPake
+        | Algorithm::EcJPake
         | Algorithm::ElGamal
         | Algorithm::Ecies
         | Algorithm::Dhies
@@ -961,6 +964,9 @@ mod tests {
             Algorithm::Xdh,
             Algorithm::Mqv,
             Algorithm::Ecmqv,
+            Algorithm::Srp,
+            Algorithm::JPake,
+            Algorithm::EcJPake,
             Algorithm::Ecies,
             Algorithm::Dhies,
         ] {
