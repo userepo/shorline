@@ -16,7 +16,7 @@ else counts as missing. In the section of the version checked, text after a
 comment, on the line that closes it, fails: put it on a line of its own.
 -->
 
-## Unreleased
+## 0.4.0
 
 - **Deeply nested code:** a Java file with hundreds of blocks nested in one another, each reading a name, could hold up a scan for many seconds. A file with 400 such blocks is now read in under a second, with the same results.
 - **Algorithm parameters:** `AlgorithmParameters.getInstance(name)` and `AlgorithmParameterGenerator.getInstance(name)` were not reported. Shorline now finds both, with the size a generator is given: `init(1024)` after `getInstance("DH")` is `DH-1024`, which is `weak-now`. The name `OAEP` means RSA there, and is `quantum-vulnerable`.
