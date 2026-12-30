@@ -91,3 +91,57 @@ hutool	0.3.0-rc.1	0.2.0	new	5e156c053eb0	hutool-crypto/src/main/java/cn/hutool/c
 hutool	0.3.0-rc.1	0.2.0	new	47126c1d776d	hutool-crypto/src/main/java/cn/hutool/crypto/KeyUtil.java	583	KeyFactory.getInstance	RSA	quantum-vulnerable/rsa
 hutool	0.3.0-rc.1	0.2.0	lost		hutool-crypto/src/main/java/cn/hutool/crypto/KeyUtil.java	412	new ECGenParameterSpec	EC	quantum-vulnerable
 shardingsphere	0.3.0-rc.1	0.2.0	compared						
+keycloak	0.4.0-rc.1	0.3.0-rc.1	compared						
+keycloak	0.4.0-rc.1	0.3.0-rc.1	new	69d9538a494b	crypto/default/src/main/java/org/keycloak/crypto/def/DefaultRsaKeyEncryption256JWEAlgorithmProvider.java	20	AlgorithmParameters.getInstance	RSA-OAEP	quantum-vulnerable/rsa
+keycloak	0.4.0-rc.1	0.3.0-rc.1	new	5d240452d363	crypto/elytron/src/main/java/org/keycloak/crypto/elytron/ElytronRsaKeyEncryption256JWEAlgorithmProvider.java	38	AlgorithmParameters.getInstance	RSA-OAEP	quantum-vulnerable/rsa
+keycloak	0.4.0-rc.1	0.3.0-rc.1	new	85933b5e5f8b	crypto/elytron/src/main/java/org/keycloak/crypto/elytron/WildFlyElytronProvider.java	118	AlgorithmParameters.getInstance	EC	quantum-vulnerable/ec
+keycloak	0.4.0-rc.1	0.3.0-rc.1	new	b69c6c64a249	crypto/fips1402/src/main/java/org/keycloak/crypto/fips/BCFIPSEcdhEsAlgorithmProvider.java	164	new FipsEC.DHAgreementFactory	ECDH	quantum-vulnerable/ecdh
+keycloak	0.4.0-rc.1	0.3.0-rc.1	new	968305ea37c5	crypto/fips1402/src/main/java/org/keycloak/crypto/fips/FIPSRsaKeyEncryptionJWEAlgorithmProvider.java	38	new FipsRSA.KeyWrapOperatorFactory	RSA	quantum-vulnerable/rsa
+keycloak	0.4.0-rc.1	0.3.0-rc.1	new	d139f3c4ce51	crypto/fips1402/src/main/java/org/keycloak/crypto/fips/FIPSRsaKeyEncryptionJWEAlgorithmProvider.java	52	new FipsRSA.KeyWrapOperatorFactory	RSA	quantum-vulnerable/rsa
+keycloak	0.4.0-rc.1	0.3.0-rc.1	new	8b8cf6b43e2b	crypto/fips1402/src/main/java/org/keycloak/crypto/fips/BCFIPSEcdhEsAlgorithmProvider.java	93	new FipsAES.KeyWrapOperatorFactory	AES	fine
+keycloak	0.4.0-rc.1	0.3.0-rc.1	new	1043fb0e17ed	crypto/fips1402/src/main/java/org/keycloak/crypto/fips/BCFIPSEcdhEsAlgorithmProvider.java	130	new FipsAES.KeyWrapOperatorFactory	AES	fine
+keycloak	0.4.0-rc.1	0.3.0-rc.1	new	b8ccc687bda8	crypto/fips1402/src/main/java/org/keycloak/crypto/fips/FIPSAesKeyWrapAlgorithmProvider.java	26	new FipsAES.KeyWrapOperatorFactory	AES	fine
+keycloak	0.4.0-rc.1	0.3.0-rc.1	new	d258e43c7825	crypto/fips1402/src/main/java/org/keycloak/crypto/fips/FIPSAesKeyWrapAlgorithmProvider.java	36	new FipsAES.KeyWrapOperatorFactory	AES	fine
+keycloak	0.4.0-rc.1	0.3.0-rc.1	new	3dbe1143aeac	crypto/default/src/main/java/org/keycloak/crypto/def/AesKeyWrapAlgorithmProvider.java	39	new AESWrapEngine	AES-KW	fine
+keycloak	0.4.0-rc.1	0.3.0-rc.1	new	652a953828e6	crypto/default/src/main/java/org/keycloak/crypto/def/AesKeyWrapAlgorithmProvider.java	46	new AESWrapEngine	AES-KW	fine
+keycloak	0.4.0-rc.1	0.3.0-rc.1	new	19a01db4c681	crypto/default/src/main/java/org/keycloak/crypto/def/BCEcdhEsAlgorithmProvider.java	86	new AESWrapEngine	AES-KW	fine
+keycloak	0.4.0-rc.1	0.3.0-rc.1	new	a3b10392dc4e	crypto/default/src/main/java/org/keycloak/crypto/def/BCEcdhEsAlgorithmProvider.java	119	new AESWrapEngine	AES-KW	fine
+web3j	0.4.0-rc.1	0.3.0-rc.1	compared						
+web3j	0.4.0-rc.1	0.3.0-rc.1	new	63642c1b8b0f	utils/src/main/java/org/web3j/crypto/Hash.java	136	new Blake2b.Blake2b256	BLAKE2B-256	unknown
+web3j	0.4.0-rc.1	0.3.0-rc.1	new	7d597eae4a08	utils/src/main/java/org/web3j/crypto/Hash.java	70	new Keccak.Digest256	KECCAK-256	unknown
+jjwt	0.4.0-rc.1	0.3.0-rc.1	compared						
+spring-security	0.4.0-rc.1	0.3.0-rc.1	compared						
+kafka	0.4.0-rc.1	0.3.0-rc.1	compared						
+mina-sshd	0.4.0-rc.1	0.3.0-rc.1	compared						
+cxf	0.4.0-rc.1	0.3.0-rc.1	compared						
+pdfbox	0.4.0-rc.1	0.3.0-rc.1	compared						
+wildfly-elytron	0.4.0-rc.1	0.3.0-rc.1	compared						
+wildfly-elytron	0.4.0-rc.1	0.3.0-rc.1	new	c80413711caa	jose/jwk/src/main/java/org/wildfly/security/jose/jwk/JWKParser.java	119	AlgorithmParameters.getInstance	EC	quantum-vulnerable/ec
+wildfly-elytron	0.4.0-rc.1	0.3.0-rc.1	new	d1d6bddf02f8	util/src/main/java/org/wildfly/security/util/PasswordBasedEncryptionUtil.java	524	AlgorithmParameters.getInstance	PBEWithMD5AndDES	weak-now/des
+wildfly-elytron	0.4.0-rc.1	0.3.0-rc.1	new	622221d31881	util/src/main/java/org/wildfly/security/util/PasswordBasedEncryptionUtil.java	525	AlgorithmParameters.getInstance	PBEWithMD5AndDES	weak-now/des
+wildfly-elytron	0.4.0-rc.1	0.3.0-rc.1	new	c3b373589699	util/src/main/java/org/wildfly/security/util/PasswordBasedEncryptionUtil.java	524	AlgorithmParameters.getInstance	PBEWithHmacSHA1AndAES_128	fine
+wildfly-elytron	0.4.0-rc.1	0.3.0-rc.1	new	23bbf0d84310	util/src/main/java/org/wildfly/security/util/PasswordBasedEncryptionUtil.java	525	AlgorithmParameters.getInstance	PBEWithHmacSHA1AndAES_128	fine
+jenkins	0.4.0-rc.1	0.3.0-rc.1	compared						
+jenkins	0.4.0-rc.1	0.3.0-rc.1	new	d34f849b137c	core/src/main/java/hudson/cli/Connection.java	165	AlgorithmParameterGenerator.getInstance	DH	quantum-vulnerable/dh
+netty	0.4.0-rc.1	0.3.0-rc.1	compared						
+nifi	0.4.0-rc.1	0.3.0-rc.1	compared						
+tomcat	0.4.0-rc.1	0.3.0-rc.1	compared						
+tomcat	0.4.0-rc.1	0.3.0-rc.1	new	c2615463f6b9	java/org/apache/tomcat/util/net/openssl/ciphers/SignatureScheme.java	255	AlgorithmParameters.getInstance	EC	quantum-vulnerable/ec
+cas	0.4.0-rc.1	0.3.0-rc.1	compared						
+wxjava	0.4.0-rc.1	0.3.0-rc.1	compared						
+wxjava	0.4.0-rc.1	0.3.0-rc.1	new	fdd57e34f685	weixin-java-pay/src/main/java/com/github/binarywang/wxpay/v3/auth/PrivateKeySigner.java	73	GMNamedCurves.getByName	EC-sm2p256v1	quantum-vulnerable/ec
+wxjava	0.4.0-rc.1	0.3.0-rc.1	new	d14ee20b42ab	weixin-java-channel/src/main/java/me/chanjar/weixin/channel/util/WxChCryptUtils.java	39	AlgorithmParameters.getInstance	AES	fine
+wxjava	0.4.0-rc.1	0.3.0-rc.1	new	c47d0110cc32	weixin-java-miniapp/src/main/java/cn/binarywang/wx/miniapp/util/crypt/WxMaCryptUtils.java	39	AlgorithmParameters.getInstance	AES	fine
+wxjava	0.4.0-rc.1	0.3.0-rc.1	new	3b409ae020c1	weixin-java-store/src/main/java/com/binarywang/wxjava/store/util/WxChCryptUtils.java	39	AlgorithmParameters.getInstance	AES	fine
+hutool	0.4.0-rc.1	0.3.0-rc.1	compared						
+hutool	0.4.0-rc.1	0.3.0-rc.1	new	8fca1174afa6	hutool-crypto/src/main/java/cn/hutool/crypto/BCUtil.java	58	ECUtil.getNamedCurveByName	EC	quantum-vulnerable/ec
+hutool	0.4.0-rc.1	0.3.0-rc.1	new	7f434ad0944c	hutool-crypto/src/main/java/cn/hutool/crypto/BCUtil.java	117	ECUtil.getNamedCurveByName	EC	quantum-vulnerable/ec
+hutool	0.4.0-rc.1	0.3.0-rc.1	new	afe8fed6b55e	hutool-crypto/src/main/java/cn/hutool/crypto/BCUtil.java	149	ECUtil.getNamedCurveByName	EC	quantum-vulnerable/ec
+hutool	0.4.0-rc.1	0.3.0-rc.1	new	b9b4d403124e	hutool-crypto/src/main/java/cn/hutool/crypto/SmUtil.java	54	GMNamedCurves.getByName	EC-sm2p256v1	quantum-vulnerable/ec
+hutool	0.4.0-rc.1	0.3.0-rc.1	new	0f2e0575a7e1	hutool-crypto/src/main/java/cn/hutool/crypto/SmUtil.java	293	new SM3Digest	SM3	unknown
+hutool	0.4.0-rc.1	0.3.0-rc.1	new	7b2a490dc64f	hutool-crypto/src/main/java/cn/hutool/crypto/asymmetric/SM2.java	61	new SM3Digest	SM3	unknown
+hutool	0.4.0-rc.1	0.3.0-rc.1	new	f67d7a339c94	hutool-crypto/src/main/java/cn/hutool/crypto/digest/mac/SM4MacEngine.java	22	new SM4Engine	SM4	unknown
+shardingsphere	0.4.0-rc.1	0.3.0-rc.1	compared						
+telegram-android	0.4.0-rc.1	0.3.0	compared						
+ghidra	0.4.0-rc.1	0.3.0	compared						
+sa-token	0.4.0-rc.1	0.3.0	compared						
