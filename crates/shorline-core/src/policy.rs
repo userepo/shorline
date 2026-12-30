@@ -82,8 +82,8 @@ impl fmt::Display for Verdict {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Policy {
-    /// RSA, DSA, DH, MQV, DHIES and ElGamal keys with a modulus below this
-    /// many bits are [`Verdict::WeakNow`].
+    /// RSA, DSA, DH, MQV, SRP, J-PAKE, DHIES and ElGamal keys with a modulus
+    /// below this many bits are [`Verdict::WeakNow`].
     ///
     /// The default is 2048, the smallest size NIST SP 800-131A still accepts.
     pub min_modulus_bits: u32,
@@ -285,6 +285,8 @@ impl Policy {
             | Algorithm::Dsa
             | Algorithm::Dh
             | Algorithm::Mqv
+            | Algorithm::Srp
+            | Algorithm::JPake
             | Algorithm::Dhies
             | Algorithm::ElGamal => Some(match parameters.key_size {
                 Some(bits) if bits < self.min_modulus_bits => Concern::ShortKey,
@@ -300,6 +302,7 @@ impl Policy {
             | Algorithm::Ecdh
             | Algorithm::Xdh
             | Algorithm::Ecmqv
+            | Algorithm::EcJPake
             | Algorithm::Ecies
             | Algorithm::Sm2 => Some(Concern::QuantumVulnerable(algorithm.clone())),
             Algorithm::Sha2
@@ -454,10 +457,10 @@ impl Concern {
     /// NIST IR 8547 lists the quantum-vulnerable algorithms NIST approves
     /// and gives them transition dates. An algorithm it does not list has no
     /// dates, and the text says that NIST does not approve it. That holds
-    /// for X25519, X448, ElGamal, DHIES, ECIES, ECNR and SM2. DSA has no
-    /// dates either: since FIPS 186-5, NIST approves it only for verifying
-    /// signatures that exist. Nor has a [`Variant`]: the text says that NIST
-    /// no longer approves it.
+    /// for X25519, X448, SRP, J-PAKE, ElGamal, DHIES, ECIES, ECNR and SM2.
+    /// DSA has no dates either: since FIPS 186-5, NIST approves it only for
+    /// verifying signatures that exist. Nor has a [`Variant`]: the text says
+    /// that NIST no longer approves it.
     ///
     /// # Examples
     ///
@@ -506,6 +509,9 @@ impl Concern {
             // X448 are no form of the ECDH they list: that is SP 800-56A's,
             // which does not approve the two.
             Algorithm::Xdh
+            | Algorithm::Srp
+            | Algorithm::JPake
+            | Algorithm::EcJPake
             | Algorithm::ElGamal
             | Algorithm::Dhies
             | Algorithm::Ecies
@@ -665,6 +671,9 @@ mod tests {
         // A date would say NIST approves these until then, and it does not.
         for unlisted in [
             Algorithm::Xdh,
+            Algorithm::Srp,
+            Algorithm::JPake,
+            Algorithm::EcJPake,
             Algorithm::ElGamal,
             Algorithm::Dhies,
             Algorithm::Ecies,
@@ -976,29 +985,43 @@ mod tests {
     }
 
     #[test]
-    fn ecnr_and_mqv_are_quantum_vulnerable_and_short_mqv_keys_weak_now() {
+    fn less_common_key_schemes_are_quantum_vulnerable_and_short_moduli_weak_now() {
         let policy = Policy::default();
-        for algorithm in [Algorithm::Ecnr, Algorithm::Mqv, Algorithm::Ecmqv] {
+        for algorithm in [
+            Algorithm::Ecnr,
+            Algorithm::Mqv,
+            Algorithm::Ecmqv,
+            Algorithm::Srp,
+            Algorithm::JPake,
+            Algorithm::EcJPake,
+        ] {
             assert_eq!(
                 policy.verdict(Some(&algorithm), &Parameters::default()),
                 Verdict::QuantumVulnerable,
                 "{algorithm}"
             );
         }
-        // MQV over a finite field takes DH's minimum; over a curve, it has none.
+        // Over a finite field, DH's minimum holds; over a curve, there is none.
         let short = Parameters::default().with_key_size(1024);
-        assert_eq!(
-            policy.verdict(Some(&Algorithm::Mqv), &short),
-            Verdict::WeakNow
-        );
-        assert_eq!(
-            policy.verdict(Some(&Algorithm::Mqv), &short.clone().with_key_size(2048)),
-            Verdict::QuantumVulnerable
-        );
-        assert_eq!(
-            policy.verdict(Some(&Algorithm::Ecmqv), &short),
-            Verdict::QuantumVulnerable
-        );
+        for algorithm in [Algorithm::Mqv, Algorithm::Srp, Algorithm::JPake] {
+            assert_eq!(
+                policy.verdict(Some(&algorithm), &short),
+                Verdict::WeakNow,
+                "{algorithm}"
+            );
+            assert_eq!(
+                policy.verdict(Some(&algorithm), &short.clone().with_key_size(2048)),
+                Verdict::QuantumVulnerable,
+                "{algorithm}"
+            );
+        }
+        for algorithm in [Algorithm::Ecmqv, Algorithm::EcJPake] {
+            assert_eq!(
+                policy.verdict(Some(&algorithm), &short),
+                Verdict::QuantumVulnerable,
+                "{algorithm}"
+            );
+        }
     }
 
     #[test]

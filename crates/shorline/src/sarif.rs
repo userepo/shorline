@@ -279,6 +279,9 @@ fn rule_id(concern: &Concern) -> Option<&'static str> {
             Algorithm::Ecdh => "quantum-vulnerable/ecdh",
             Algorithm::Xdh => "quantum-vulnerable/xdh",
             Algorithm::Ecmqv => "quantum-vulnerable/ecmqv",
+            Algorithm::Srp => "quantum-vulnerable/srp",
+            Algorithm::JPake => "quantum-vulnerable/j-pake",
+            Algorithm::EcJPake => "quantum-vulnerable/ec-j-pake",
             Algorithm::Ecnr => "quantum-vulnerable/ecnr",
             Algorithm::Ecies => "quantum-vulnerable/ecies",
             Algorithm::EdDsa => "quantum-vulnerable/eddsa",
@@ -296,6 +299,8 @@ enum Use {
     Signatures,
     /// Key agreement, or public-key encryption.
     KeyEstablishment,
+    /// Key agreement that checks a password too, which ML-KEM does not.
+    PasswordKeyAgreement,
     Both,
 }
 
@@ -439,10 +444,10 @@ const RULES: &[RuleText] = &[
         "A short RSA, DSA or Diffie-Hellman key",
         "A key with a modulus under {bits} bits is too short: NIST SP 800-131A accepts none \
          under 2048 bits, which give less than 112 bits of security. That holds for RSA, DSA, \
-         Diffie-Hellman, MQV, DHIES and ElGamal.",
-        "Use a key of at least {bits} bits now. For DSA, DHIES and ElGamal a longer key is not \
-         enough: NIST does not approve them for new use. Every algorithm named here is also \
-         quantum-vulnerable, so plan the move to ML-KEM (FIPS 203), ML-DSA (FIPS 204) or \
+         Diffie-Hellman, MQV, SRP, J-PAKE, DHIES and ElGamal.",
+        "Use a key of at least {bits} bits now. For DSA, SRP, J-PAKE, DHIES and ElGamal a longer \
+         key is not enough: NIST does not approve them for new use. Every algorithm named here is \
+         also quantum-vulnerable, so plan the move to ML-KEM (FIPS 203), ML-DSA (FIPS 204) or \
          SLH-DSA (FIPS 205).",
     ),
     weak(
@@ -530,6 +535,27 @@ const RULES: &[RuleText] = &[
         "ECMQV",
         " (elliptic-curve MQV key agreement)",
         Use::KeyEstablishment,
+    ),
+    quantum_dated(
+        "quantum-vulnerable/srp",
+        "SRP",
+        " (the Secure Remote Password protocol)",
+        Use::PasswordKeyAgreement,
+        UNLISTED,
+    ),
+    quantum_dated(
+        "quantum-vulnerable/j-pake",
+        "J-PAKE",
+        " (key agreement from a password)",
+        Use::PasswordKeyAgreement,
+        UNLISTED,
+    ),
+    quantum_dated(
+        "quantum-vulnerable/ec-j-pake",
+        "EC-J-PAKE",
+        " (J-PAKE over an elliptic curve)",
+        Use::PasswordKeyAgreement,
+        UNLISTED,
     ),
     quantum_dated(
         "quantum-vulnerable/ecnr",
@@ -631,6 +657,11 @@ impl RuleText {
             Kind::QuantumVulnerable { used_for, .. } => match used_for {
                 Use::Signatures => "Move to ML-DSA (FIPS 204) or SLH-DSA (FIPS 205).",
                 Use::KeyEstablishment => "Move to ML-KEM (FIPS 203).",
+                Use::PasswordKeyAgreement => {
+                    "NIST has no quantum-safe standard for agreeing a key from a password. \
+                     Connect with ML-KEM (FIPS 203) and a server certificate, as TLS 1.3 can, \
+                     and check the password inside that connection."
+                }
                 Use::Both => {
                     "Move to ML-KEM (FIPS 203) for key establishment and encryption, and to \
                      ML-DSA (FIPS 204) or SLH-DSA (FIPS 205) for signatures."
@@ -921,7 +952,7 @@ mod tests {
         let listed: BTreeSet<&str> = RULES.iter().map(|rule| rule.id).collect();
         assert_eq!(reached, listed);
         assert_eq!(listed.len(), RULES.len());
-        assert_eq!(RULES.len(), 28);
+        assert_eq!(RULES.len(), 31);
     }
 
     #[test]
@@ -957,6 +988,9 @@ mod tests {
             (Algorithm::Ecdh, "quantum-vulnerable/ecdh"),
             (Algorithm::Xdh, "quantum-vulnerable/xdh"),
             (Algorithm::Ecmqv, "quantum-vulnerable/ecmqv"),
+            (Algorithm::Srp, "quantum-vulnerable/srp"),
+            (Algorithm::JPake, "quantum-vulnerable/j-pake"),
+            (Algorithm::EcJPake, "quantum-vulnerable/ec-j-pake"),
             (Algorithm::Ecnr, "quantum-vulnerable/ecnr"),
             (Algorithm::Ecies, "quantum-vulnerable/ecies"),
             (Algorithm::EdDsa, "quantum-vulnerable/eddsa"),
@@ -1161,7 +1195,7 @@ mod tests {
         let run = run(&findings);
         assert_eq!(run["results"], serde_json::json!([]));
         // The rules are listed all the same, so a rule keeps its place.
-        assert_eq!(run["tool"]["driver"]["rules"].as_array().unwrap().len(), 28);
+        assert_eq!(run["tool"]["driver"]["rules"].as_array().unwrap().len(), 31);
         assert_eq!(run["tool"]["driver"]["name"], "Shorline");
         assert_eq!(
             run["tool"]["driver"]["semanticVersion"],
@@ -1265,6 +1299,19 @@ mod tests {
     }
 
     #[test]
+    fn key_agreement_from_a_password_is_not_told_to_move_to_ml_kem_alone() {
+        for family in [Algorithm::Srp, Algorithm::JPake, Algorithm::EcJPake] {
+            let concern = Concern::QuantumVulnerable(family.clone());
+            let rule = &RULES[rule_index(&concern).unwrap()];
+            assert!(
+                rule.instead().contains("check the password"),
+                "{family}: {}",
+                rule.instead()
+            );
+        }
+    }
+
+    #[test]
     fn the_short_key_rule_names_the_limit_of_the_policy() {
         let help = |policy: &Policy| {
             let written = sarif(&[], policy, "", MAX_RESULTS).unwrap();
@@ -1290,8 +1337,8 @@ mod tests {
         // A longer key does not make these acceptable to NIST.
         assert!(
             strict.contains(
-                "For DSA, DHIES and ElGamal a longer key is not enough: NIST does not approve \
-                 them for new use."
+                "For DSA, SRP, J-PAKE, DHIES and ElGamal a longer key is not enough: NIST does \
+                 not approve them for new use."
             ),
             "{strict}"
         );

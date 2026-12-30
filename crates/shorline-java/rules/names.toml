@@ -122,6 +122,21 @@ ambiguous = ["MQV"]
 names = ["ECMQV"]
 family = "ECMQV"
 
+# Key agreement from a password. No provider gives these a name; they are
+# for BouncyCastle's classes. SRP is marked ambiguous as MQV is.
+[[algorithm]]
+names = ["SRP"]
+family = "SRP"
+ambiguous = ["SRP"]
+
+[[algorithm]]
+names = ["J-PAKE", "JPAKE"]
+family = "J-PAKE"
+
+[[algorithm]]
+names = ["EC-J-PAKE", "ECJPAKE", "EC-JPAKE"]
+family = "EC-J-PAKE"
+
 # The JDK's name for X25519 or X448, by the key or the size it is given.
 [[algorithm]]
 names = ["XDH"]

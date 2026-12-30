@@ -105,7 +105,7 @@ mod tests {
         let named: BTreeSet<&str> = rules
             .iter()
             .flat_map(|rule| &rule.classes)
-            .map(|class| class.package.as_str())
+            .map(|class| class.within.as_str())
             .filter(|package| package.starts_with("java.") || package.starts_with("javax."))
             .chain([crate::analyzer::TABLE_PACKAGE])
             .collect();

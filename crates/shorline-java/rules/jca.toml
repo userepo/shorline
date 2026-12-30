@@ -9,7 +9,8 @@
 #   kind                "key-material" for code that builds a key from
 #                       bytes: it is listed as a key and never alerts;
 #                       left out for a call
-#   classes             the fully qualified classes it matches
+#   classes             the fully qualified classes it matches; one nested
+#                       in another as `java.util.Map.Entry`
 #   method              the method's name; [[call]] only
 #   algorithm_argument  which argument names the algorithm, counted from 0,
 #                       or "last" for the last one the code passes

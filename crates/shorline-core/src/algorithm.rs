@@ -47,6 +47,14 @@ pub enum Algorithm {
     Mqv,
     /// Elliptic-curve MQV key agreement.
     Ecmqv,
+    /// The Secure Remote Password protocol, which agrees a key from a
+    /// password over a finite field.
+    Srp,
+    /// J-PAKE (RFC 8236) over a finite field, which agrees a key from a
+    /// password that both sides know.
+    JPake,
+    /// J-PAKE over an elliptic curve.
+    EcJPake,
     /// Taher Elgamal's public-key encryption over a finite field.
     ElGamal,
     /// The Elliptic Curve Integrated Encryption Scheme: ECDH, a KDF, a
@@ -154,6 +162,9 @@ impl Algorithm {
             Self::Xdh,
             Self::Mqv,
             Self::Ecmqv,
+            Self::Srp,
+            Self::JPake,
+            Self::EcJPake,
             Self::ElGamal,
             Self::Ecies,
             Self::Dhies,
@@ -396,9 +407,14 @@ impl Algorithm {
             Self::Dsa | Self::Ecdsa | Self::EdDsa | Self::Ecnr | Self::MlDsa | Self::SlhDsa => {
                 Some(Primitive::Signature)
             }
-            Self::Dh | Self::Ecdh | Self::Xdh | Self::Mqv | Self::Ecmqv => {
-                Some(Primitive::KeyAgree)
-            }
+            Self::Dh
+            | Self::Ecdh
+            | Self::Xdh
+            | Self::Mqv
+            | Self::Ecmqv
+            | Self::Srp
+            | Self::JPake
+            | Self::EcJPake => Some(Primitive::KeyAgree),
             Self::Md2 | Self::Md4 | Self::Md5 | Self::Sha1 | Self::Sha2 | Self::Sha3 => {
                 Some(Primitive::Hash)
             }
@@ -437,6 +453,9 @@ impl fmt::Display for Algorithm {
             Self::Xdh => "XDH",
             Self::Mqv => "MQV",
             Self::Ecmqv => "ECMQV",
+            Self::Srp => "SRP",
+            Self::JPake => "J-PAKE",
+            Self::EcJPake => "EC-J-PAKE",
             Self::ElGamal => "ElGamal",
             Self::Ecies => "ECIES",
             Self::Dhies => "DHIES",
@@ -1241,7 +1260,14 @@ mod tests {
             Algorithm::Ecnr.default_primitive(&plain),
             Some(Primitive::Signature)
         );
-        for algorithm in [Algorithm::Mqv, Algorithm::Ecmqv, Algorithm::Xdh] {
+        for algorithm in [
+            Algorithm::Mqv,
+            Algorithm::Ecmqv,
+            Algorithm::Xdh,
+            Algorithm::Srp,
+            Algorithm::JPake,
+            Algorithm::EcJPake,
+        ] {
             assert_eq!(
                 algorithm.default_primitive(&plain),
                 Some(Primitive::KeyAgree)

@@ -24,8 +24,8 @@
 //! encryption, modes, paddings, signers, agreements, key encapsulation, key
 //! pair generators, key derivation, MACs, digests and curve lookups, built
 //! with `new` or with a static `newInstance()`, the static methods of its
-//! password hashes and of `DigestFactory`, and the `JcaContentSignerBuilder`
-//! of its PKIX library.
+//! password hashes and of `DigestFactory`, the `JcaContentSignerBuilder` of
+//! its PKIX library, and three key factories of its FIPS library.
 //!
 //! An argument is read when it is a string literal, or a constant, local,
 //! parameter or field the file declares, with the values it can hold

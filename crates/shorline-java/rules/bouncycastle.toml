@@ -874,6 +874,64 @@ algorithm = "SM2"
 part_argument = 0
 primitive = "key-agree"
 
+# Key agreement from a password. The digest that `init` or a constructor
+# takes hashes no signature here, and is reported on its own.
+
+[[new]]
+id = "java/bc/srp6-client"
+classes = ["org.bouncycastle.crypto.agreement.srp.SRP6Client"]
+algorithm = "SRP"
+primitive = "key-agree"
+
+[[new]]
+id = "java/bc/srp6-server"
+classes = ["org.bouncycastle.crypto.agreement.srp.SRP6Server"]
+algorithm = "SRP"
+primitive = "key-agree"
+
+# Makes what a server keeps for a password: a power of the group's
+# generator, whose exponent a quantum computer finds.
+[[new]]
+id = "java/bc/srp6-verifier-generator"
+classes = ["org.bouncycastle.crypto.agreement.srp.SRP6VerifierGenerator"]
+algorithm = "SRP"
+primitive = "key-agree"
+
+[[new]]
+id = "java/bc/jpake-participant"
+classes = ["org.bouncycastle.crypto.agreement.jpake.JPAKEParticipant"]
+algorithm = "J-PAKE"
+primitive = "key-agree"
+
+[[new]]
+id = "java/bc/ecjpake-participant"
+classes = ["org.bouncycastle.crypto.agreement.ecjpake.ECJPAKEParticipant"]
+algorithm = "EC-J-PAKE"
+primitive = "key-agree"
+
+# BouncyCastle's FIPS library. Each class fixes the family. What it is given
+# later picks the rest: OAEP or PKCS #1 v1.5 for RSA, the wrap with padding
+# or without for AES.
+
+[[new]]
+id = "java/bc/fips-rsa-key-wrap"
+classes = ["org.bouncycastle.crypto.fips.FipsRSA.KeyWrapOperatorFactory"]
+algorithm = "RSA"
+primitive = "pke"
+functions = ["encrypt", "decrypt"]
+
+[[new]]
+id = "java/bc/fips-ec-dh-agreement"
+classes = ["org.bouncycastle.crypto.fips.FipsEC.DHAgreementFactory"]
+algorithm = "ECDH"
+primitive = "key-agree"
+
+[[new]]
+id = "java/bc/fips-aes-key-wrap"
+classes = ["org.bouncycastle.crypto.fips.FipsAES.KeyWrapOperatorFactory"]
+algorithm = "AES"
+functions = ["encrypt", "decrypt"]
+
 # Key encapsulation.
 
 [[new]]
@@ -1384,6 +1442,22 @@ functions = ["digest"]
 # returns. Its methods whose names end in `PRF`, such as `createSHA1PRF`,
 # have no rule: they make a digest for an HMAC or a KDF, where SHA-1 is not
 # weak, and one held in a variable would alert as a plain hash does.
+
+# The provider's own digest classes, which are `MessageDigest`s of the JDK.
+
+[[new]]
+id = "java/bc/provider-keccak-256"
+classes = ["org.bouncycastle.jcajce.provider.digest.Keccak.Digest256"]
+unrated = "KECCAK-256"
+primitive = "hash"
+functions = ["digest"]
+
+[[new]]
+id = "java/bc/provider-blake2b-256"
+classes = ["org.bouncycastle.jcajce.provider.digest.Blake2b.Blake2b256"]
+unrated = "BLAKE2B-256"
+primitive = "hash"
+functions = ["digest"]
 
 [[call]]
 id = "java/bc/digest-factory-md5"
