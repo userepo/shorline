@@ -164,3 +164,15 @@ shardingsphere	data-pipeline/dialect/mysql/src/main/java/org/apache/shardingsphe
 shardingsphere	data-pipeline/dialect/mysql/src/main/java/org/apache/shardingsphere/data/pipeline/mysql/ingest/incremental/client/netty/MySQLNegotiateHandler.java	107	other	PasswordEncryption.encryptWithSha2 (project helper)	SHA2
 shardingsphere	data-pipeline/dialect/mysql/src/main/java/org/apache/shardingsphere/data/pipeline/mysql/ingest/incremental/client/netty/MySQLNegotiateHandler.java	115	other	PasswordEncryption.encryptWithRSAPublicKey (project helper)	RSA/ECB/OAEPWithSHA-1AndMGF1Padding or RSA/ECB/PKCS1Padding
 shardingsphere	data-pipeline/dialect/mysql/src/main/java/org/apache/shardingsphere/data/pipeline/mysql/ingest/incremental/client/netty/MySQLNegotiateHandler.java	133	other	PasswordEncryption.encryptWithMySQL41 (project helper)	
+telegram-android	TMessagesProj/src/main/java/org/telegram/messenger/voip/OpusDred.java	249	call	MessageDigest.getInstance	SHA-256
+telegram-android	TMessagesProj/src/main/java/org/telegram/ui/Wallet/WalletMessageHash.java	63	call	MessageDigest.getInstance	SHA-256
+telegram-android	TMessagesProj/src/main/java/org/telegram/ui/Wallet/WalletMessageHash.java	87	call	MessageDigest.getInstance	SHA-256
+ghidra	Ghidra/Features/Base/src/main/java/ghidra/formats/gfilesystem/FSUtilities.java	461	call	MessageDigest.getInstance	MD5 or parameter
+ghidra	Ghidra/Features/Base/src/main/java/ghidra/formats/gfilesystem/FileSystemService.java	364	other	GFileHashProvider.getMD5Hash	MD5
+ghidra	Ghidra/Features/Base/src/main/java/ghidra/formats/gfilesystem/FileSystemService.java	365	other	FSUtilities.getMD5	MD5
+ghidra	Ghidra/Features/Base/src/main/java/ghidra/formats/gfilesystem/FileSystemService.java	847	other	GFileHashProvider.getMD5Hash	MD5
+ghidra	Ghidra/Features/Base/src/main/java/ghidra/formats/gfilesystem/FileSystemService.java	860	other	FSUtilities.getMD5	MD5
+ghidra	Ghidra/Framework/Generic/src/main/java/generic/hash/HashUtilities.java	41	random	SecureRandomFactory.getSecureRandom	
+ghidra	Ghidra/Framework/Generic/src/main/java/generic/hash/HashUtilities.java	191	call	MessageDigest.getInstance	parameter
+sa-token	sa-token-core/src/main/java/cn/dev33/satoken/secure/BCrypt.java	459	other	new BCrypt	bcrypt
+sa-token	sa-token-core/src/main/java/cn/dev33/satoken/secure/BCrypt.java	510	random	new SecureRandom	

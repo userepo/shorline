@@ -4108,7 +4108,7 @@ ghidra	0.3.0	Ghidra/Framework/Generic/src/main/java/ghidra/net/CertTool.java	535
 ghidra	0.3.0	Ghidra/Framework/Generic/src/main/java/ghidra/net/CertTool.java	495	other	new JcePEMDecryptorProviderBuilder						decrypts a PEM key with the cipher its header names
 ghidra	0.3.0	Ghidra/Framework/Generic/src/main/java/ghidra/net/CertTool.java	168	certificate	new JcaPKCS10CertificationRequestBuilder						the request signed on line 202
 ghidra	0.3.0	Ghidra/Features/FileFormats/src/main/java/ghidra/file/formats/cart/CartV1StreamHasher.java	58	call	MessageDigest.getInstance	MD5 or SHA-1 or SHA-256	yes	yes	no	other-file	each name of CartV1Constants.EXPECTED_HASHES, a map in another file; reported as unknown
-ghidra	0.3.0	Ghidra/Features/Base/src/main/java/ghidra/formats/gfilesystem/FSUtilities.java	461	call	MessageDigest.getInstance	MD5	yes	yes	no	other-file	HashUtilities.MD5_ALGORITHM, a static field of another file that is not final; reported as unknown
+ghidra	0.3.0	Ghidra/Features/Base/src/main/java/ghidra/formats/gfilesystem/FSUtilities.java	461	call	MessageDigest.getInstance	MD5 or parameter	yes	yes	no	other-file	HashUtilities.MD5_ALGORITHM, a static field of another file that is not final; reported as unknown
 ghidra	0.3.0	Ghidra/Framework/FileSystem/src/main/java/ghidra/framework/remote/SSHSignatureCallback.java	138	call	new RSADigestSigner	SHA1withRSA	yes	yes	yes		
 ghidra	0.3.0	Ghidra/Framework/FileSystem/src/main/java/ghidra/framework/remote/SSHSignatureCallback.java	148	call	new DSADigestSigner	SHA1withDSA	yes	yes	yes		
 ghidra	0.3.0	Ghidra/Features/FileFormats/src/main/java/ghidra/file/formats/cart/CartV1StreamDecryptor.java	52	call	Cipher.getInstance	ARCFOUR	yes	yes	yes		
@@ -4269,7 +4269,7 @@ ghidra	0.4.0-rc.1	Ghidra/Framework/Generic/src/main/java/ghidra/net/CertTool.jav
 ghidra	0.4.0-rc.1	Ghidra/Framework/Generic/src/main/java/ghidra/net/CertTool.java	495	other	new JcePEMDecryptorProviderBuilder						decrypts a PEM key with the cipher its header names
 ghidra	0.4.0-rc.1	Ghidra/Framework/Generic/src/main/java/ghidra/net/CertTool.java	168	certificate	new JcaPKCS10CertificationRequestBuilder						the request signed on line 202
 ghidra	0.4.0-rc.1	Ghidra/Features/FileFormats/src/main/java/ghidra/file/formats/cart/CartV1StreamHasher.java	58	call	MessageDigest.getInstance	MD5 or SHA-1 or SHA-256	yes	yes	no	other-file	each name of CartV1Constants.EXPECTED_HASHES, a map in another file; reported as unknown
-ghidra	0.4.0-rc.1	Ghidra/Features/Base/src/main/java/ghidra/formats/gfilesystem/FSUtilities.java	461	call	MessageDigest.getInstance	MD5	yes	yes	no	other-file	HashUtilities.MD5_ALGORITHM, a static field of another file that is not final; reported as unknown
+ghidra	0.4.0-rc.1	Ghidra/Features/Base/src/main/java/ghidra/formats/gfilesystem/FSUtilities.java	461	call	MessageDigest.getInstance	MD5 or parameter	yes	yes	no	other-file	HashUtilities.MD5_ALGORITHM, a static field of another file that is not final; reported as unknown
 ghidra	0.4.0-rc.1	Ghidra/Framework/FileSystem/src/main/java/ghidra/framework/remote/SSHSignatureCallback.java	138	call	new RSADigestSigner	SHA1withRSA	yes	yes	yes		
 ghidra	0.4.0-rc.1	Ghidra/Framework/FileSystem/src/main/java/ghidra/framework/remote/SSHSignatureCallback.java	148	call	new DSADigestSigner	SHA1withDSA	yes	yes	yes		
 ghidra	0.4.0-rc.1	Ghidra/Features/FileFormats/src/main/java/ghidra/file/formats/cart/CartV1StreamDecryptor.java	52	call	Cipher.getInstance	ARCFOUR	yes	yes	yes		
