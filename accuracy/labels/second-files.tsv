@@ -45,3 +45,10 @@ hutool	hutool-core/src/main/java/cn/hutool/core/util/ClassLoaderUtil.java	0
 hutool	hutool-crypto/src/main/java/cn/hutool/crypto/digest/Digester.java	1
 shardingsphere	data-pipeline/dialect/mysql/src/main/java/org/apache/shardingsphere/data/pipeline/mysql/ingest/incremental/client/netty/MySQLNegotiateHandler.java	0
 shardingsphere	database/protocol/dialect/firebird/src/main/java/org/apache/shardingsphere/database/protocol/firebird/packet/command/query/statement/execute/protocol/util/FirebirdDateTimeUtils.java	0
+telegram-android	TMessagesProj/src/main/java/org/telegram/messenger/ContactsWidgetProvider.java	0
+telegram-android	TMessagesProj/src/main/java/org/telegram/messenger/voip/OpusDred.java	1
+telegram-android	TMessagesProj/src/main/java/org/telegram/ui/Wallet/WalletMessageHash.java	2
+ghidra	Ghidra/Features/Base/src/main/java/ghidra/formats/gfilesystem/FSUtilities.java	1
+ghidra	Ghidra/Features/Base/src/main/java/ghidra/formats/gfilesystem/FileSystemService.java	0
+ghidra	Ghidra/Framework/Generic/src/main/java/generic/hash/HashUtilities.java	1
+sa-token	sa-token-core/src/main/java/cn/dev33/satoken/secure/BCrypt.java	0
