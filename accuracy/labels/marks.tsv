@@ -69,18 +69,18 @@ hutool	0.3.0-rc.1	0.2.0	compared
 hutool	0.3.0-rc.1	0.2.0	new	hutool-core/src/main/java/cn/hutool/core/net/SSLContextBuilder.java	119	SSLContext.getInstance	TLS	unknown	default		default	right	setProtocol is public
 shardingsphere	0.3.0-rc.1	0.2.0	compared										
 keycloak	0.4.0-rc.1	0.3.0-rc.1	compared										
-keycloak	0.4.0-rc.1	0.3.0-rc.1	new	crypto/fips1402/src/main/java/org/keycloak/crypto/fips/BCFIPSEcdhEsAlgorithmProvider.java	93	new FipsAES.KeyWrapOperatorFactory	AES	fine	plain			-	
-keycloak	0.4.0-rc.1	0.3.0-rc.1	new	crypto/fips1402/src/main/java/org/keycloak/crypto/fips/BCFIPSEcdhEsAlgorithmProvider.java	130	new FipsAES.KeyWrapOperatorFactory	AES	fine	plain			-	
-keycloak	0.4.0-rc.1	0.3.0-rc.1	new	crypto/fips1402/src/main/java/org/keycloak/crypto/fips/FIPSAesKeyWrapAlgorithmProvider.java	26	new FipsAES.KeyWrapOperatorFactory	AES	fine	plain			-	
-keycloak	0.4.0-rc.1	0.3.0-rc.1	new	crypto/fips1402/src/main/java/org/keycloak/crypto/fips/FIPSAesKeyWrapAlgorithmProvider.java	36	new FipsAES.KeyWrapOperatorFactory	AES	fine	plain			-	
-keycloak	0.4.0-rc.1	0.3.0-rc.1	new	crypto/default/src/main/java/org/keycloak/crypto/def/AesKeyWrapAlgorithmProvider.java	39	new AESWrapEngine	AES-KW	fine	plain			-	
-keycloak	0.4.0-rc.1	0.3.0-rc.1	new	crypto/default/src/main/java/org/keycloak/crypto/def/AesKeyWrapAlgorithmProvider.java	46	new AESWrapEngine	AES-KW	fine	plain			-	
-keycloak	0.4.0-rc.1	0.3.0-rc.1	new	crypto/default/src/main/java/org/keycloak/crypto/def/BCEcdhEsAlgorithmProvider.java	86	new AESWrapEngine	AES-KW	fine	plain			-	
-keycloak	0.4.0-rc.1	0.3.0-rc.1	new	crypto/default/src/main/java/org/keycloak/crypto/def/BCEcdhEsAlgorithmProvider.java	119	new AESWrapEngine	AES-KW	fine	plain			-	
-keycloak	0.4.0-rc.1	0.3.0-rc.1	unclear	services/src/main/java/org/keycloak/protocol/oidc/mappers/SHA256PairwiseSubMapper.java	90	MessageDigest.getInstance	SHA-256	fine	unclear	unclear		-	
+keycloak	0.4.0-rc.1	0.3.0-rc.1	new	crypto/fips1402/src/main/java/org/keycloak/crypto/fips/BCFIPSEcdhEsAlgorithmProvider.java	93	new FipsAES.KeyWrapOperatorFactory	AES	fine	plain		plain	-	the class wraps with AES only
+keycloak	0.4.0-rc.1	0.3.0-rc.1	new	crypto/fips1402/src/main/java/org/keycloak/crypto/fips/BCFIPSEcdhEsAlgorithmProvider.java	130	new FipsAES.KeyWrapOperatorFactory	AES	fine	plain		plain	-	the class wraps with AES only
+keycloak	0.4.0-rc.1	0.3.0-rc.1	new	crypto/fips1402/src/main/java/org/keycloak/crypto/fips/FIPSAesKeyWrapAlgorithmProvider.java	26	new FipsAES.KeyWrapOperatorFactory	AES	fine	plain		plain	-	the class wraps with AES only
+keycloak	0.4.0-rc.1	0.3.0-rc.1	new	crypto/fips1402/src/main/java/org/keycloak/crypto/fips/FIPSAesKeyWrapAlgorithmProvider.java	36	new FipsAES.KeyWrapOperatorFactory	AES	fine	plain		plain	-	the class wraps with AES only
+keycloak	0.4.0-rc.1	0.3.0-rc.1	new	crypto/default/src/main/java/org/keycloak/crypto/def/AesKeyWrapAlgorithmProvider.java	39	new AESWrapEngine	AES-KW	fine	plain		plain	-	the class wraps with AES only
+keycloak	0.4.0-rc.1	0.3.0-rc.1	new	crypto/default/src/main/java/org/keycloak/crypto/def/AesKeyWrapAlgorithmProvider.java	46	new AESWrapEngine	AES-KW	fine	plain		plain	-	the class wraps with AES only
+keycloak	0.4.0-rc.1	0.3.0-rc.1	new	crypto/default/src/main/java/org/keycloak/crypto/def/BCEcdhEsAlgorithmProvider.java	86	new AESWrapEngine	AES-KW	fine	plain		plain	-	the class wraps with AES only
+keycloak	0.4.0-rc.1	0.3.0-rc.1	new	crypto/default/src/main/java/org/keycloak/crypto/def/BCEcdhEsAlgorithmProvider.java	119	new AESWrapEngine	AES-KW	fine	plain		plain	-	the class wraps with AES only
+keycloak	0.4.0-rc.1	0.3.0-rc.1	unclear	services/src/main/java/org/keycloak/protocol/oidc/mappers/SHA256PairwiseSubMapper.java	90	MessageDigest.getInstance	SHA-256	fine	unclear	unclear	plain	-	HASH_ALGORITHM is a private constant
 web3j	0.4.0-rc.1	0.3.0-rc.1	compared										
-web3j	0.4.0-rc.1	0.3.0-rc.1	new	utils/src/main/java/org/web3j/crypto/Hash.java	136	new Blake2b.Blake2b256	BLAKE2B-256	unknown	plain			-	
-web3j	0.4.0-rc.1	0.3.0-rc.1	new	utils/src/main/java/org/web3j/crypto/Hash.java	70	new Keccak.Digest256	KECCAK-256	unknown	plain			-	
+web3j	0.4.0-rc.1	0.3.0-rc.1	new	utils/src/main/java/org/web3j/crypto/Hash.java	136	new Blake2b.Blake2b256	BLAKE2B-256	unknown	plain		plain	-	the class runs BLAKE2b-256 only
+web3j	0.4.0-rc.1	0.3.0-rc.1	new	utils/src/main/java/org/web3j/crypto/Hash.java	70	new Keccak.Digest256	KECCAK-256	unknown	plain		plain	-	the class runs Keccak-256 only
 jjwt	0.4.0-rc.1	0.3.0-rc.1	compared										
 spring-security	0.4.0-rc.1	0.3.0-rc.1	compared										
 kafka	0.4.0-rc.1	0.3.0-rc.1	compared										
@@ -88,21 +88,21 @@ mina-sshd	0.4.0-rc.1	0.3.0-rc.1	compared
 cxf	0.4.0-rc.1	0.3.0-rc.1	compared										
 pdfbox	0.4.0-rc.1	0.3.0-rc.1	compared										
 wildfly-elytron	0.4.0-rc.1	0.3.0-rc.1	compared										
-wildfly-elytron	0.4.0-rc.1	0.3.0-rc.1	new	util/src/main/java/org/wildfly/security/util/PasswordBasedEncryptionUtil.java	524	AlgorithmParameters.getInstance	PBEWithHmacSHA1AndAES_128	fine	default			-	
-wildfly-elytron	0.4.0-rc.1	0.3.0-rc.1	new	util/src/main/java/org/wildfly/security/util/PasswordBasedEncryptionUtil.java	525	AlgorithmParameters.getInstance	PBEWithHmacSHA1AndAES_128	fine	default			-	
+wildfly-elytron	0.4.0-rc.1	0.3.0-rc.1	new	util/src/main/java/org/wildfly/security/util/PasswordBasedEncryptionUtil.java	524	AlgorithmParameters.getInstance	PBEWithHmacSHA1AndAES_128	fine	default		default	-	the builder can set another algorithm
+wildfly-elytron	0.4.0-rc.1	0.3.0-rc.1	new	util/src/main/java/org/wildfly/security/util/PasswordBasedEncryptionUtil.java	525	AlgorithmParameters.getInstance	PBEWithHmacSHA1AndAES_128	fine	default		default	-	the builder can set another algorithm
 jenkins	0.4.0-rc.1	0.3.0-rc.1	compared										
 netty	0.4.0-rc.1	0.3.0-rc.1	compared										
 nifi	0.4.0-rc.1	0.3.0-rc.1	compared										
 tomcat	0.4.0-rc.1	0.3.0-rc.1	compared										
 cas	0.4.0-rc.1	0.3.0-rc.1	compared										
 wxjava	0.4.0-rc.1	0.3.0-rc.1	compared										
-wxjava	0.4.0-rc.1	0.3.0-rc.1	new	weixin-java-channel/src/main/java/me/chanjar/weixin/channel/util/WxChCryptUtils.java	39	AlgorithmParameters.getInstance	AES	fine	plain			-	
-wxjava	0.4.0-rc.1	0.3.0-rc.1	new	weixin-java-miniapp/src/main/java/cn/binarywang/wx/miniapp/util/crypt/WxMaCryptUtils.java	39	AlgorithmParameters.getInstance	AES	fine	plain			-	
-wxjava	0.4.0-rc.1	0.3.0-rc.1	new	weixin-java-store/src/main/java/com/binarywang/wxjava/store/util/WxChCryptUtils.java	39	AlgorithmParameters.getInstance	AES	fine	plain			-	
+wxjava	0.4.0-rc.1	0.3.0-rc.1	new	weixin-java-channel/src/main/java/me/chanjar/weixin/channel/util/WxChCryptUtils.java	39	AlgorithmParameters.getInstance	AES	fine	plain		plain	-	a literal
+wxjava	0.4.0-rc.1	0.3.0-rc.1	new	weixin-java-miniapp/src/main/java/cn/binarywang/wx/miniapp/util/crypt/WxMaCryptUtils.java	39	AlgorithmParameters.getInstance	AES	fine	plain		plain	-	a literal
+wxjava	0.4.0-rc.1	0.3.0-rc.1	new	weixin-java-store/src/main/java/com/binarywang/wxjava/store/util/WxChCryptUtils.java	39	AlgorithmParameters.getInstance	AES	fine	plain		plain	-	a literal
 hutool	0.4.0-rc.1	0.3.0-rc.1	compared										
-hutool	0.4.0-rc.1	0.3.0-rc.1	new	hutool-crypto/src/main/java/cn/hutool/crypto/SmUtil.java	293	new SM3Digest	SM3	unknown	plain			-	
-hutool	0.4.0-rc.1	0.3.0-rc.1	new	hutool-crypto/src/main/java/cn/hutool/crypto/asymmetric/SM2.java	61	new SM3Digest	SM3	unknown	plain			-	
-hutool	0.4.0-rc.1	0.3.0-rc.1	new	hutool-crypto/src/main/java/cn/hutool/crypto/digest/mac/SM4MacEngine.java	22	new SM4Engine	SM4	unknown	plain			-	
+hutool	0.4.0-rc.1	0.3.0-rc.1	new	hutool-crypto/src/main/java/cn/hutool/crypto/SmUtil.java	293	new SM3Digest	SM3	unknown	plain		plain	-	the class runs SM3 only
+hutool	0.4.0-rc.1	0.3.0-rc.1	new	hutool-crypto/src/main/java/cn/hutool/crypto/asymmetric/SM2.java	61	new SM3Digest	SM3	unknown	plain		plain	-	the class runs SM3 only; setDigest() replaces the object, not what this call builds
+hutool	0.4.0-rc.1	0.3.0-rc.1	new	hutool-crypto/src/main/java/cn/hutool/crypto/digest/mac/SM4MacEngine.java	22	new SM4Engine	SM4	unknown	plain		plain	-	the class runs SM4 only
 shardingsphere	0.4.0-rc.1	0.3.0-rc.1	compared										
 telegram-android	0.4.0-rc.1	0.3.0	compared										
 ghidra	0.4.0-rc.1	0.3.0	compared										
