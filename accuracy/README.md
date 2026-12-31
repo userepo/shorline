@@ -22,6 +22,7 @@ A sample with no wrong call shows that precision is high. It does not show that 
 | 0.3.0-rc.1 | Measured on three projects no build had seen, and again on these 14. Its figures stand beside the headline: see [0.3.0-rc.1, measured on unseen code](#030-rc1-measured-on-unseen-code) |
 | 0.3.0 | Not measured again on these projects. A build of the 0.3.0 source reports the same findings as 0.3.0-rc.1 in these 14 projects and the three unseen ones of 0.3.0: its CBOM, SARIF and summary files differ from those of 0.3.0-rc.1 only in the version, the serial number and the time. Its recall was measured on the three unseen ones of 0.4.0: see [0.4.0-rc.1, measured on unseen code](#040-rc1-measured-on-unseen-code) |
 | 0.4.0-rc.1 | Measured on three more projects no build had seen, and again on these 14 and the three of 0.3.0. Its figures stand beside the headline: see [0.4.0-rc.1, measured on unseen code](#040-rc1-measured-on-unseen-code) |
+| 0.4.0 | Not measured again. A build of the 0.4.0 source reports the same findings as 0.4.0-rc.1 in all 20 projects scanned with that build: its CBOM, SARIF and summary files differ from those of 0.4.0-rc.1 only in the version, the serial number and the time |
 | Projects | 14, each at its commit in [projects.tsv](projects.tsv) |
 | Calls checked for precision | 408: 164 that alert outside test code, 134 that alert in test code, 110 rated `fine` |
 | Files read for recall | 328 outside test code, holding 380 calls |
