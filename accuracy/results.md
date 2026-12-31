@@ -23,6 +23,9 @@ Samples drawn with the seed `shorline-accuracy-2026-12-11`.
 | wxjava | unseen | `6a76e26430310406cd278469a818d53909489274` |
 | hutool | unseen | `87ec11862baae72914df703e25939eb44a8a843c` |
 | shardingsphere | unseen | `cdf9e0b2a1e80bd521b0e2cce1b8f733fb1d6ae7` |
+| telegram-android | unseen-0.4.0 | `4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7` |
+| ghidra | unseen-0.4.0 | `d5f0e68a7a38f6f969edbc6ed18218255dfd021c` |
+| sa-token | unseen-0.4.0 | `5310534e17133c1da4e9eb297e2240fdfcc8e537` |
 
 ## Precision of calls that alert, outside test code
 
@@ -117,6 +120,33 @@ Samples drawn with the seed `shorline-accuracy-2026-12-11`.
 | wxjava | 0.3.0-rc.1 | 17 | 17 | - | - |
 | hutool | 0.3.0-rc.1 | 11 | 11 | - | - |
 | shardingsphere | 0.3.0-rc.1 | 7 | 7 | - | - |
+| known projects | 0.4.0-rc.1 | 55 | 55 | 100.0% | 93.5% to 100.0% |
+| first projects | 0.4.0-rc.1 | 84 | 84 | 100.0% | 95.6% to 100.0% |
+| held-back projects | 0.4.0-rc.1 | 45 | 45 | 100.0% | 92.1% to 100.0% |
+| reserve projects | 0.4.0-rc.1 | 14 | 14 | - | - |
+| unseen projects | 0.4.0-rc.1 | 40 | 40 | 100.0% | 91.2% to 100.0% |
+| unseen-0.4.0 projects | 0.4.0-rc.1 | 32 | 32 | 100.0% | 89.3% to 100.0% |
+| all new projects | 0.4.0-rc.1 | 143 | 143 | 100.0% | 97.4% to 100.0% |
+| keycloak | 0.4.0-rc.1 | 50 | 50 | 100.0% | - |
+| web3j | 0.4.0-rc.1 | 3 | 3 | - | - |
+| jjwt | 0.4.0-rc.1 | 2 | 2 | - | - |
+| spring-security | 0.4.0-rc.1 | 11 | 11 | - | - |
+| kafka | 0.4.0-rc.1 | 8 | 8 | - | - |
+| mina-sshd | 0.4.0-rc.1 | 2 | 2 | - | - |
+| cxf | 0.4.0-rc.1 | 11 | 11 | - | - |
+| pdfbox | 0.4.0-rc.1 | 2 | 2 | - | - |
+| wildfly-elytron | 0.4.0-rc.1 | 42 | 42 | 100.0% | - |
+| jenkins | 0.4.0-rc.1 | 17 | 17 | - | - |
+| netty | 0.4.0-rc.1 | 9 | 9 | - | - |
+| nifi | 0.4.0-rc.1 | 19 | 19 | - | - |
+| tomcat | 0.4.0-rc.1 | 14 | 14 | - | - |
+| cas | 0.4.0-rc.1 | 8 | 8 | - | - |
+| wxjava | 0.4.0-rc.1 | 18 | 18 | - | - |
+| hutool | 0.4.0-rc.1 | 15 | 15 | - | - |
+| shardingsphere | 0.4.0-rc.1 | 7 | 7 | - | - |
+| telegram-android | 0.4.0-rc.1 | 11 | 11 | - | - |
+| ghidra | 0.4.0-rc.1 | 12 | 12 | - | - |
+| sa-token | 0.4.0-rc.1 | 9 | 9 | - | - |
 
 ## Precision of calls that alert, in test code
 
@@ -200,6 +230,29 @@ Samples drawn with the seed `shorline-accuracy-2026-12-11`.
 | cas | 0.3.0-rc.1 | 10 | 10 | - | - |
 | wxjava | 0.3.0-rc.1 | 15 | 15 | - | - |
 | hutool | 0.3.0-rc.1 | 1 | 1 | - | - |
+| known projects | 0.4.0-rc.1 | 15 | 15 | - | - |
+| first projects | 0.4.0-rc.1 | 85 | 85 | 100.0% | 95.7% to 100.0% |
+| held-back projects | 0.4.0-rc.1 | 31 | 31 | 100.0% | 89.0% to 100.0% |
+| reserve projects | 0.4.0-rc.1 | 12 | 12 | - | - |
+| unseen projects | 0.4.0-rc.1 | 16 | 16 | - | - |
+| unseen-0.4.0 projects | 0.4.0-rc.1 | 4 | 4 | - | - |
+| all new projects | 0.4.0-rc.1 | 128 | 128 | 100.0% | 97.1% to 100.0% |
+| keycloak | 0.4.0-rc.1 | 15 | 15 | - | - |
+| spring-security | 0.4.0-rc.1 | 15 | 15 | - | - |
+| kafka | 0.4.0-rc.1 | 10 | 10 | - | - |
+| mina-sshd | 0.4.0-rc.1 | 15 | 15 | - | - |
+| cxf | 0.4.0-rc.1 | 11 | 11 | - | - |
+| pdfbox | 0.4.0-rc.1 | 9 | 9 | - | - |
+| wildfly-elytron | 0.4.0-rc.1 | 15 | 15 | - | - |
+| jenkins | 0.4.0-rc.1 | 2 | 2 | - | - |
+| netty | 0.4.0-rc.1 | 14 | 14 | - | - |
+| nifi | 0.4.0-rc.1 | 15 | 15 | - | - |
+| tomcat | 0.4.0-rc.1 | 12 | 12 | - | - |
+| cas | 0.4.0-rc.1 | 10 | 10 | - | - |
+| wxjava | 0.4.0-rc.1 | 15 | 15 | - | - |
+| hutool | 0.4.0-rc.1 | 1 | 1 | - | - |
+| ghidra | 0.4.0-rc.1 | 3 | 3 | - | - |
+| sa-token | 0.4.0-rc.1 | 1 | 1 | - | - |
 
 ## Precision of calls rated fine, outside test code
 
@@ -289,6 +342,32 @@ Samples drawn with the seed `shorline-accuracy-2026-12-11`.
 | wxjava | 0.3.0-rc.1 | 15 | 15 | - | - |
 | hutool | 0.3.0-rc.1 | 4 | 4 | - | - |
 | shardingsphere | 0.3.0-rc.1 | 6 | 6 | - | - |
+| known projects | 0.4.0-rc.1 | 23 | 23 | 100.0% | 85.7% to 100.0% |
+| first projects | 0.4.0-rc.1 | 59 | 59 | 100.0% | 93.9% to 100.0% |
+| held-back projects | 0.4.0-rc.1 | 33 | 33 | 100.0% | 89.6% to 100.0% |
+| reserve projects | 0.4.0-rc.1 | 7 | 7 | - | - |
+| unseen projects | 0.4.0-rc.1 | 25 | 25 | 100.0% | 86.7% to 100.0% |
+| unseen-0.4.0 projects | 0.4.0-rc.1 | 26 | 26 | 100.0% | 87.1% to 100.0% |
+| all new projects | 0.4.0-rc.1 | 99 | 99 | 100.0% | 96.3% to 100.0% |
+| keycloak | 0.4.0-rc.1 | 15 | 15 | - | - |
+| web3j | 0.4.0-rc.1 | 8 | 8 | - | - |
+| spring-security | 0.4.0-rc.1 | 15 | 15 | - | - |
+| kafka | 0.4.0-rc.1 | 3 | 3 | - | - |
+| mina-sshd | 0.4.0-rc.1 | 5 | 5 | - | - |
+| cxf | 0.4.0-rc.1 | 4 | 4 | - | - |
+| pdfbox | 0.4.0-rc.1 | 11 | 11 | - | - |
+| wildfly-elytron | 0.4.0-rc.1 | 15 | 15 | - | - |
+| jenkins | 0.4.0-rc.1 | 15 | 15 | - | - |
+| netty | 0.4.0-rc.1 | 3 | 3 | - | - |
+| nifi | 0.4.0-rc.1 | 15 | 15 | - | - |
+| tomcat | 0.4.0-rc.1 | 7 | 7 | - | - |
+| cas | 0.4.0-rc.1 | 6 | 6 | - | - |
+| wxjava | 0.4.0-rc.1 | 15 | 15 | - | - |
+| hutool | 0.4.0-rc.1 | 4 | 4 | - | - |
+| shardingsphere | 0.4.0-rc.1 | 6 | 6 | - | - |
+| telegram-android | 0.4.0-rc.1 | 15 | 15 | - | - |
+| ghidra | 0.4.0-rc.1 | 4 | 4 | - | - |
+| sa-token | 0.4.0-rc.1 | 7 | 7 | - | - |
 
 ## weak-now calls outside test code that the draw did not pick
 
@@ -296,6 +375,8 @@ Samples drawn with the seed `shorline-accuracy-2026-12-11`.
 | --- | --- | ---: | ---: | ---: | --- |
 | known projects | 0.3.0-rc.1 | 1 | 1 | - | - |
 | keycloak | 0.3.0-rc.1 | 1 | 1 | - | - |
+| known projects | 0.4.0-rc.1 | 2 | 2 | - | - |
+| keycloak | 0.4.0-rc.1 | 2 | 2 | - | - |
 
 ## New findings outside test code that no other group took
 
@@ -310,6 +391,15 @@ New means that the scan of an earlier build lacks the finding, or marks the aler
 | keycloak | 0.3.0-rc.1 | 3 | 3 | - | - |
 | spring-security | 0.3.0-rc.1 | 3 | 3 | - | - |
 | nifi | 0.3.0-rc.1 | 1 | 1 | - | - |
+| known projects | 0.4.0-rc.1 | 11 | 11 | - | - |
+| first projects | 0.4.0-rc.1 | 1 | 1 | - | - |
+| unseen projects | 0.4.0-rc.1 | 5 | 5 | - | - |
+| all new projects | 0.4.0-rc.1 | 1 | 1 | - | - |
+| keycloak | 0.4.0-rc.1 | 9 | 9 | - | - |
+| web3j | 0.4.0-rc.1 | 2 | 2 | - | - |
+| wildfly-elytron | 0.4.0-rc.1 | 1 | 1 | - | - |
+| wxjava | 0.4.0-rc.1 | 2 | 2 | - | - |
+| hutool | 0.4.0-rc.1 | 3 | 3 | - | - |
 
 ## Details of the calls checked
 
@@ -320,6 +410,7 @@ New means that the scan of an earlier build lacks the finding, or marks the aler
 | 0.1.0-rc.5 | 139 | 0 | 269 |
 | 0.2.0-rc.1 | 145 | 0 | 267 |
 | 0.3.0-rc.1 | 222 | 0 | 320 |
+| 0.4.0-rc.1 | 246 | 0 | 379 |
 
 ## Findings that differ from an earlier build
 
@@ -329,6 +420,8 @@ New findings are those outside test code that the earlier scan lacks, with the a
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | 0.3.0-rc.1 | 0.2.0-rc.1 | 14 | 64 | 0 | 64 | 0 | 3 |
 | 0.3.0-rc.1 | 0.2.0 | 3 | 7 | 0 | 7 | 0 | 1 |
+| 0.4.0-rc.1 | 0.3.0-rc.1 | 17 | 34 | 0 | 34 | 0 | 0 |
+| 0.4.0-rc.1 | 0.3.0 | 3 | 0 | 0 | 0 | 0 | 0 |
 
 ## Recall outside test code
 
@@ -429,6 +522,37 @@ Shares are weighted: a file stands for the files of its group that were not read
 | wxjava | 0.3.0-rc.1 | 30 | 44 | 90.9% | 88.6% | 100.0% | 97.5% |
 | hutool | 0.3.0-rc.1 | 27 | 37 | 75.7% | 35.1% | 93.3% | 43.3% |
 | shardingsphere | 0.3.0-rc.1 | 19 | 16 | - | - | - | - |
+| unseen-0.4.0 projects | 0.3.0 | 58 | 80 | 98.8% | 85.0% | 100.0% | 86.1% |
+| telegram-android | 0.3.0 | 25 | 40 | 100.0% | 90.0% | 100.0% | 90.0% |
+| ghidra | 0.3.0 | 28 | 24 | 95.8% | 66.7% | 100.0% | 69.6% |
+| sa-token | 0.3.0 | 5 | 16 | - | - | - | - |
+| known projects | 0.4.0-rc.1 | 62 | 86 | 100.0% | 68.4% | 100.0% | 68.4% |
+| first projects | 0.4.0-rc.1 | 167 | 182 | 100.0% | 70.9% | 100.0% | 70.9% |
+| held-back projects | 0.4.0-rc.1 | 81 | 96 | 100.0% | 74.1% | 100.0% | 74.1% |
+| reserve projects | 0.4.0-rc.1 | 18 | 16 | - | - | - | - |
+| unseen projects | 0.4.0-rc.1 | 76 | 97 | 97.9% | 78.4% | 100.0% | 80.0% |
+| unseen-0.4.0 projects | 0.4.0-rc.1 | 58 | 80 | 98.8% | 85.0% | 100.0% | 86.1% |
+| all new projects | 0.4.0-rc.1 | 266 | 294 | 100.0% | 72.3% | 100.0% | 72.3% |
+| keycloak | 0.4.0-rc.1 | 35 | 50 | 100.0% | 76.0% | 100.0% | 76.0% |
+| web3j | 0.4.0-rc.1 | 14 | 14 | - | - | - | - |
+| jjwt | 0.4.0-rc.1 | 13 | 22 | 100.0% | 9.1% | 100.0% | 9.1% |
+| spring-security | 0.4.0-rc.1 | 35 | 32 | 100.0% | 78.1% | 100.0% | 78.1% |
+| kafka | 0.4.0-rc.1 | 18 | 16 | - | - | - | - |
+| mina-sshd | 0.4.0-rc.1 | 20 | 10 | - | - | - | - |
+| cxf | 0.4.0-rc.1 | 24 | 29 | 100.0% | 48.3% | 100.0% | 48.3% |
+| pdfbox | 0.4.0-rc.1 | 15 | 15 | - | - | - | - |
+| wildfly-elytron | 0.4.0-rc.1 | 35 | 61 | 100.0% | 73.8% | 100.0% | 73.8% |
+| jenkins | 0.4.0-rc.1 | 26 | 45 | 100.0% | 80.0% | 100.0% | 80.0% |
+| netty | 0.4.0-rc.1 | 20 | 18 | - | - | - | - |
+| nifi | 0.4.0-rc.1 | 35 | 33 | 100.0% | 75.8% | 100.0% | 75.8% |
+| tomcat | 0.4.0-rc.1 | 18 | 16 | - | - | - | - |
+| cas | 0.4.0-rc.1 | 20 | 19 | - | - | - | - |
+| wxjava | 0.4.0-rc.1 | 30 | 44 | 100.0% | 97.7% | 100.0% | 97.7% |
+| hutool | 0.4.0-rc.1 | 27 | 37 | 94.6% | 54.1% | 100.0% | 57.1% |
+| shardingsphere | 0.4.0-rc.1 | 19 | 16 | - | - | - | - |
+| telegram-android | 0.4.0-rc.1 | 25 | 40 | 100.0% | 90.0% | 100.0% | 90.0% |
+| ghidra | 0.4.0-rc.1 | 28 | 24 | 95.8% | 66.7% | 100.0% | 69.6% |
+| sa-token | 0.4.0-rc.1 | 5 | 16 | - | - | - | - |
 
 | Projects | Build | Found, 95% interval | Named, 95% interval |
 | --- | --- | --- | --- |
@@ -453,6 +577,13 @@ Shares are weighted: a file stands for the files of its group that were not read
 | held-back projects | 0.3.0-rc.1 | 97.4% to 100.0% | 62.4% to 85.3% |
 | unseen projects | 0.3.0-rc.1 | 76.1% to 94.6% | 52.7% to 81.6% |
 | all new projects | 0.3.0-rc.1 | 95.3% to 99.5% | 63.1% to 77.4% |
+| unseen-0.4.0 projects | 0.3.0 | 95.8% to 100.0% | 73.6% to 92.4% |
+| known projects | 0.4.0-rc.1 | 100.0% to 100.0% | 51.8% to 85.4% |
+| first projects | 0.4.0-rc.1 | 100.0% to 100.0% | 60.4% to 80.2% |
+| held-back projects | 0.4.0-rc.1 | 100.0% to 100.0% | 64.0% to 85.5% |
+| unseen projects | 0.4.0-rc.1 | 93.1% to 100.0% | 62.1% to 93.8% |
+| unseen-0.4.0 projects | 0.4.0-rc.1 | 95.8% to 100.0% | 73.6% to 92.4% |
+| all new projects | 0.4.0-rc.1 | 100.0% to 100.0% | 65.0% to 79.6% |
 
 ## Why calls were not named
 
@@ -479,6 +610,13 @@ Shares are weighted: a file stands for the files of its group that were not read
 | 0.3.0-rc.1 | parameter | 127 |
 | 0.3.0-rc.1 | no-rule | 31 |
 | 0.3.0-rc.1 | wrapper | 1 |
+| 0.3.0 | other-file | 6 |
+| 0.3.0 | parameter | 5 |
+| 0.3.0 | no-rule | 1 |
+| 0.4.0-rc.1 | other-file | 9 |
+| 0.4.0-rc.1 | parameter | 135 |
+| 0.4.0-rc.1 | no-rule | 4 |
+| 0.4.0-rc.1 | wrapper | 1 |
 
 ## Crypto outside today's scope, in the files read
 
@@ -524,6 +662,19 @@ Shares are weighted: a file stands for the files of its group that were not read
 | 0.3.0-rc.1 | tls | 21 |
 | 0.3.0-rc.1 | config | 1 |
 | 0.3.0-rc.1 | other | 109 |
+| 0.3.0 | key-spec | 23 |
+| 0.3.0 | random | 14 |
+| 0.3.0 | keystore | 10 |
+| 0.3.0 | certificate | 9 |
+| 0.3.0 | tls | 2 |
+| 0.3.0 | other | 23 |
+| 0.4.0-rc.1 | key-spec | 167 |
+| 0.4.0-rc.1 | random | 67 |
+| 0.4.0-rc.1 | keystore | 24 |
+| 0.4.0-rc.1 | certificate | 36 |
+| 0.4.0-rc.1 | tls | 23 |
+| 0.4.0-rc.1 | config | 1 |
+| 0.4.0-rc.1 | other | 132 |
 
 ## Agreement between the two labelers
 
@@ -534,7 +685,8 @@ Shares are weighted: a file stands for the files of its group that were not read
 | Calls labeled correct | 0.1.0-rc.5 | 47 | 47 | 100.0% |
 | Calls labeled correct | 0.2.0-rc.1 | 49 | 49 | 100.0% |
 | Calls labeled correct | 0.3.0-rc.1 | 64 | 64 | 100.0% |
-| Calls listed in 46 files | each project's first | 49 | 49 | 100.0% |
+| Calls labeled correct | 0.4.0-rc.1 | 74 | 74 | 100.0% |
+| Calls listed in 53 files | each project's first | 54 | 54 | 100.0% |
 
 ## Inputs
 
@@ -544,13 +696,13 @@ The SHA-256 of every file these tables come from. The same files give the same t
 | --- | --- |
 | `score.py` | `c7d8a9453eda1dffdc48163b762bb25e42c821731f907872207476412c72b219` |
 | `projects.tsv` | `3dfd9b04b449ff35ddfda572358032e511b3ba64e538b0cda3dc5aefe8376659` |
-| `labels/precision.tsv` | `3c9594c3565c39600008ad6cc7a3f7aac7ec0b74908582684fffd64e7000211c` |
-| `labels/files.tsv` | `e405cbe466e35b0b973a6344746afb727fe9fcfed483db6852d27b5479ca15a5` |
-| `labels/recall.tsv` | `a0095934ad7563c93ac28669a74ee64be8fe681cabd1484d27ccd2083d6a9399` |
-| `labels/second-precision.tsv` | `be210a6c8eab0799d71419a82e4fa14eec28af3ef28e43a5292071b8ac4c2b99` |
-| `labels/second-files.tsv` | `acae275fd751fdcaa4fd1ea0df8c1ed4d8d4bcc286de6af64825180fd0804ce6` |
-| `labels/second-recall.tsv` | `ad69c74f3d8595f863e2d1f68c0f4a7d6d06a94ffda08a780115b3ada4693f17` |
-| `labels/changes.tsv` | `bdf1743b43cefe4d5539f96e362fd9060facd8cc1e2bfa8e8edfb7eae4b12e5c` |
+| `labels/precision.tsv` | `fc8d51287327e8eae619824c24ffa4635dc3262a6a8ed3087615dcd9fc6135c6` |
+| `labels/files.tsv` | `815174973ede5f74912b7e3ccf51c56ab318bc263e608c64f498e8849eac3009` |
+| `labels/recall.tsv` | `2e1012bde5cb586e02948b9f7973b39dc9e4c7d62b783d2dd079853a6fc85b60` |
+| `labels/second-precision.tsv` | `cb52b7b5f7abdc357956865ae50316afa27dd9356b4a22fe527d6758f714fcf6` |
+| `labels/second-files.tsv` | `0d1bfac561a536933484ca2b2759cc3a902e20efbedae67a9201290fea52e7e5` |
+| `labels/second-recall.tsv` | `8a747801b48470c04d3bccc0c602199681559c5541382d1d7b98ab2b36152727` |
+| `labels/changes.tsv` | `59be6412157680fc52ca7ad247855505723791388fe70f9d333973f4365a774c` |
 | The binary of `scans-0.1.0-rc.2`, `shorline 0.1.0-rc.2` | `8e334ac2fe8ca1c4e02dd7b5bfdb279c13519fbbf9e0e4f5982a8ba183f7348b` |
 | `scans-0.1.0-rc.2/keycloak.sarif` | `744f97ed3e39b8929afc2852dffde2d4bce2419588f3dd66fab0096db0a53793` |
 | `scans-0.1.0-rc.2/keycloak.cdx.json`, without its serial number and timestamp | `815d6efad07f1c861471bd517d4d558fffd196b4bbda9220e9745d3c49316fa6` |
@@ -695,3 +847,51 @@ The SHA-256 of every file these tables come from. The same files give the same t
 | `scans-0.3.0-rc.1/hutool.cdx.json`, without its serial number and timestamp | `7fa631851a285258b16e11854655916c2ea67acb05c5cb2d9e37eff2b4fac833` |
 | `scans-0.3.0-rc.1/shardingsphere.sarif` | `af767a4dfab97525c43cdd123eaaeef702e5f7470bc171a7ec5250ac1d0d3b56` |
 | `scans-0.3.0-rc.1/shardingsphere.cdx.json`, without its serial number and timestamp | `d2e3fe8c861c4a25effdbe34a1eb57243b97b92750089b8eb2a59f87324825b3` |
+| The binary of `scans-0.3.0`, `shorline 0.3.0` | `784fa751e686f8230b209094af7e529a4f5cd2e103ee5bcebbc2d4e3ff7c1f1c` |
+| `scans-0.3.0/telegram-android.sarif` | `54c1322fdaee7434a91dc08ff064a66e834a3afd789ef4a4f3d89e51fe73b588` |
+| `scans-0.3.0/telegram-android.cdx.json`, without its serial number and timestamp | `b25f0c19939af0a7a5fe338108c0bbd45904d0ca1948cac998a0f02388e55c49` |
+| `scans-0.3.0/ghidra.sarif` | `80ce5d308ef15d4450baea64e28cbc03a2ac12219b923fd50dab710d91d87557` |
+| `scans-0.3.0/ghidra.cdx.json`, without its serial number and timestamp | `d8816b8d4459bb31db85b1c4ccda09f81574c811d58edd1d5edb60dfb8119635` |
+| `scans-0.3.0/sa-token.sarif` | `7aa836a9a394a4d43b4e50b22ac92c5d3a38403bdd34f5d283afb47cee142450` |
+| `scans-0.3.0/sa-token.cdx.json`, without its serial number and timestamp | `18ee506ffeda3b0d536f8a6bc6fcf2affc3c7b94410f1afedc22827fba1645da` |
+| The binary of `scans-0.4.0-rc.1`, `shorline 0.4.0-rc.1` | `59be8ede8f6725e8c614985f68ad26e214c2987d95048dc22421ca48dff12380` |
+| `scans-0.4.0-rc.1/keycloak.sarif` | `7758b4a4a8bff1254b99ccdf288c93fffb522e10c950e22c7a6c0ff31fa6b47f` |
+| `scans-0.4.0-rc.1/keycloak.cdx.json`, without its serial number and timestamp | `f88c868cc7eb911fa8ae98d6b97aeaba9a08a5449c495586756aa25240bc26ee` |
+| `scans-0.4.0-rc.1/web3j.sarif` | `3ccae330c5bbc21c98b8d215e475087862fed115b9a9dbc6f58adf342132026e` |
+| `scans-0.4.0-rc.1/web3j.cdx.json`, without its serial number and timestamp | `144b3fb560bbba6feb000f8c64af12b0c8c9a6cd15e44e90d959e88291481369` |
+| `scans-0.4.0-rc.1/jjwt.sarif` | `1fc25c4e303ac1dd9e37c062bf16b311d7814862c4727f21a712a0d8b8c24115` |
+| `scans-0.4.0-rc.1/jjwt.cdx.json`, without its serial number and timestamp | `0ab720a9f6fcc5f402f28c90d469829ba97b64ade8963d470f3bcd682bc71ef7` |
+| `scans-0.4.0-rc.1/spring-security.sarif` | `30a5b6ef437bac3eb4bc0f19f603aefa6df46d19ce5ff56412aadfb5d21305e3` |
+| `scans-0.4.0-rc.1/spring-security.cdx.json`, without its serial number and timestamp | `42901e9e46714e2afd69f60c3b46caf0476a97bb5e809d3fb27490f49f1c33b5` |
+| `scans-0.4.0-rc.1/kafka.sarif` | `b905b4412a8ed3d090b9fe26487856587afcde1cc8b2ad7351c40395eb918bb6` |
+| `scans-0.4.0-rc.1/kafka.cdx.json`, without its serial number and timestamp | `47e91aef36143ad6714e10641950e1e8b5ed0405ee0f0a8f6cd503c25c67ad94` |
+| `scans-0.4.0-rc.1/mina-sshd.sarif` | `710dae8915ee1b663e74119d103644d373cd9c5e4ff8a915010cabae437ac744` |
+| `scans-0.4.0-rc.1/mina-sshd.cdx.json`, without its serial number and timestamp | `22ba3f942d0ee74c2c9d06c8d8d7e3ebe17269970223ec55c05308a55ff7919e` |
+| `scans-0.4.0-rc.1/cxf.sarif` | `b6d69cfc6a9251f688c5727018ee31b34cc1b8ff1a41eca811a0b050ff117625` |
+| `scans-0.4.0-rc.1/cxf.cdx.json`, without its serial number and timestamp | `e65eab94a1aed9e8b45e9d88e03104ad8e6bfed915be817fa733b596260aff37` |
+| `scans-0.4.0-rc.1/pdfbox.sarif` | `3a07f62484d559ffd0f524cd4dc650b10fa8fa8b762eade9c014c252997dd06a` |
+| `scans-0.4.0-rc.1/pdfbox.cdx.json`, without its serial number and timestamp | `f4ccc120cc01680787b35ade0a45512e417b96ebcab8c15d48028879f1c41240` |
+| `scans-0.4.0-rc.1/wildfly-elytron.sarif` | `5ddcfe90a0ce71a8e2c4489539cd4bbf4aad450cf7766fffe2c0bd9db2dbc7eb` |
+| `scans-0.4.0-rc.1/wildfly-elytron.cdx.json`, without its serial number and timestamp | `a94915c426da8e28256a36919b2b5641a32e8241cb0e2511967dca5fdf8a04ab` |
+| `scans-0.4.0-rc.1/jenkins.sarif` | `4c78d02d5b4cc30688cf5e241d91a2d86e01063bb0f44aba597d4275b8ba57f3` |
+| `scans-0.4.0-rc.1/jenkins.cdx.json`, without its serial number and timestamp | `cdf141ec47bc6d13ffcf64eb2ece4e067425939dfee3e2821bb362998765d6c4` |
+| `scans-0.4.0-rc.1/netty.sarif` | `1a68abeb16a928232389bdff23fbd355c0384204d35cfb0b58f80b25ed1acc51` |
+| `scans-0.4.0-rc.1/netty.cdx.json`, without its serial number and timestamp | `3f6bcf5e528c57fa3c8cfcf9d14e0dbad3dfc0698dc9d6ea3e44cc8eff9bd79c` |
+| `scans-0.4.0-rc.1/nifi.sarif` | `1221e61ae610b283cbe352f7aacb26dd53ea4bf9d0910883ba28be36203887cf` |
+| `scans-0.4.0-rc.1/nifi.cdx.json`, without its serial number and timestamp | `ebeef5b732a69e9596983dd8fa820a859d2f6c43ee24133334f6788c6fd6c912` |
+| `scans-0.4.0-rc.1/tomcat.sarif` | `04839fc3443d332fda36c13a294bdf1089c69a25c74b80047a8bd1ad8551c85a` |
+| `scans-0.4.0-rc.1/tomcat.cdx.json`, without its serial number and timestamp | `7f859845599862ce0849f222251175d2a37fe33a58f5b5b0220ccaa44aae1ecf` |
+| `scans-0.4.0-rc.1/cas.sarif` | `b9484a3295bbf7bcd33fd44a45be5827f2f6a7b2cbbfbc826312468cfbb15af5` |
+| `scans-0.4.0-rc.1/cas.cdx.json`, without its serial number and timestamp | `ebcc83b99849b3a37a577c80312c0a9c493596438746a7a1b1a13d45ba4c49f4` |
+| `scans-0.4.0-rc.1/wxjava.sarif` | `7283935a3dd34fdf669d55f725c8b398bd3d906bfaae7c441e426a1477c4f76e` |
+| `scans-0.4.0-rc.1/wxjava.cdx.json`, without its serial number and timestamp | `2711ae13948308247692bdc43b8449ba1764c6dd4db509202780db97d9410559` |
+| `scans-0.4.0-rc.1/hutool.sarif` | `6fa0d032be8739649b2f997028036198316ff1ab3367c95ab3d0de4b9649504e` |
+| `scans-0.4.0-rc.1/hutool.cdx.json`, without its serial number and timestamp | `ad35f2d549341137f545d46d0b465be4f9c0765a311e7588ac56c1c6058022bc` |
+| `scans-0.4.0-rc.1/shardingsphere.sarif` | `c35b860526500542bd7027089feecd5066df696e622e095b17aee345c3ec32a4` |
+| `scans-0.4.0-rc.1/shardingsphere.cdx.json`, without its serial number and timestamp | `98c3b1f1b605fc9e49b7409e000bafea6cdb3e36e709b638e81f5444686d9600` |
+| `scans-0.4.0-rc.1/telegram-android.sarif` | `b52e75d31d0b0bad1078492dce7d9f8e2c79d3e467a99aff2949450e8a49d250` |
+| `scans-0.4.0-rc.1/telegram-android.cdx.json`, without its serial number and timestamp | `e4d0627c5d820cc17a699ef8fa6871ebf91befb299c13b20940b5bfb9de68e8e` |
+| `scans-0.4.0-rc.1/ghidra.sarif` | `bf215240105642825c73a4c57ce87a737f94c70af599f88aae9b2e9b6c2c87b4` |
+| `scans-0.4.0-rc.1/ghidra.cdx.json`, without its serial number and timestamp | `c9ff92b632de12c9e465a94d22d730acbd1ba490600b126c9b4042817ef53ca3` |
+| `scans-0.4.0-rc.1/sa-token.sarif` | `18d9fb29d4306c65298772a9dbd389a601eee8bac736377d54b8ad10592d2f24` |
+| `scans-0.4.0-rc.1/sa-token.cdx.json`, without its serial number and timestamp | `151f2489b74c80e6ca25ed625a265da42599d57be8913957535620ef817d8229` |
