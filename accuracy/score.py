@@ -123,10 +123,10 @@ CAUSES = (
 )
 GROUPS = ("alert", "alert-test", "fine", "weak-now", "new")
 # The projects that are new and were scanned while 0.1.0 was made. The
-# unseen ones came later, and have rows of their own: those of 0.3.0, those
-# of 0.4.0, and the one kept for a fix.
+# unseen ones came later, and have rows of their own: those of 0.3.0, of
+# 0.4.0 and of 0.5.0, and the one kept for a fix.
 NEW_ROLES = ("first", "held-back", "reserve")
-UNSEEN_ROLES = ("unseen", "unseen-0.4.0", "unseen-reserve")
+UNSEEN_ROLES = ("unseen", "unseen-0.4.0", "unseen-0.5.0", "unseen-reserve")
 ROLES = ("known", *NEW_ROLES, *UNSEEN_ROLES)
 YES_NO = ("yes", "no")
 # What a draw given an earlier build's scan records: that it compared the

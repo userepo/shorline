@@ -82,9 +82,9 @@ Why calls were not named:
 
 | Cause | Held-back | First | Tomcat | Known |
 | --- | ---: | ---: | ---: | ---: |
-| `parameter`: the name comes from a parameter or a field | 27 | 58 | 8 | 31 |
+| `parameter`: the name comes from a parameter or a field | 25 | 51 | 8 | 31 |
 | `no-rule`: Shorline has no rule for the API | 4 | 8 | 1 | 15 |
-| `other-file`: the name is a constant in another file or library | 0 | 9 | 0 | 2 |
+| `other-file`: the name is in a constant, a table or an enum of another file, or in a constant of a library | 2 | 16 | 0 | 2 |
 | All | 31 | 75 | 9 | 48 |
 
 ### By project
@@ -148,7 +148,7 @@ An alert for RSA or ECDSA is no defect in a project: both are normal choices tod
 
 - **The seven calls found in the new projects that 0.1.0-rc.5 missed** are four Argon2 calls, two BLAKE2b digests and a PBKDF2 call through BouncyCastle's class, in NiFi, Spring Security and MINA SSHD. All seven are named. Shorline reports the four Argon2 calls without their type, which the method counts as a detail.
 - **Covered APIs:** Shorline found every call that goes through an API the README of 0.2.0-rc.1 says it reads: 288 of 288 in all new projects, of which it named 186 (64.4%).
-- **Why calls were not named:** `no-rule` falls from 13 to 6 in the new projects, and from 15 to 12 in the known ones. `parameter` (93 in the new projects) and `other-file` (9) do not change.
+- **Why calls were not named:** `no-rule` falls from 13 to 6 in the new projects, and from 15 to 12 in the known ones. `parameter` (84 in the new projects) and `other-file` (18) do not change.
 - **The second labeler** checked 49 calls of this build without the first labels, and agreed on all 49.
 
 ### 0.3.0-rc.1, measured on unseen code
@@ -211,7 +211,7 @@ So nothing had to be fixed, and the project kept in reserve, Spring Boot, was no
 - **The gain on unseen code is small:** four calls, all in one file of Hutool and all named only by a default. In all new projects, 20 more calls are named than at 0.2.0-rc.1, and 15 of the 206 are named only by a default.
 - **The 13 calls missed in the unseen projects** go through classes and methods Shorline has no rule for: nine in Hutool and four in WxJava. Most look up a curve, hold a cipher's parameters, or use SM3 or SM4 through BouncyCastle's classes.
 - **Covered APIs:** Shorline found 84 of the 86 calls in the unseen projects that go through an API the README of 0.3.0-rc.1 says it reads, and named 65. The two it missed are BouncyCastle's `CBCBlockCipherMac` in Hutool: that README says it finds BouncyCastle's MACs, but it has no rule for this one. In all new projects it found all 288, and named 206.
-- **Why calls found in the unseen projects were not named:** 18 take the name from a parameter or a field, and one goes through the project's own method.
+- **Why calls found in the unseen projects were not named:** 16 take the name from a parameter or a field, two from enums of another file, and one goes through the project's own method.
 - **Most of the calls in the unseen projects were listed after Shorline's output for some of them had been seen.** 31 of the 76 files, which hold 73 of the 97 calls, were read after its output for their drawn calls had been seen. And 42 files were read in full only after its output for all their calls had been seen, which added no call: see [Changes after the first scan](#changes-after-the-first-scan).
 - **The second labeler** checked 64 calls of this build without the first labels, and agreed on all 64.
 
@@ -372,7 +372,8 @@ They also listed the same 54 calls in the 53 files, across all 20 projects, that
 | `reserve` | New. Kept back longest: scanned once the fixes are done, as a check on code that none of them was made for |
 | `unseen` | New, chosen for 0.3.0 by [a rule of its own](#the-unseen-projects). Not scanned until 0.3.0-rc.1 is released, so no change in 0.3.0-rc.1 is made from its code. Seen since then |
 | `unseen-0.4.0` | New, chosen for 0.4.0 by [carrying that rule on](#the-unseen-projects-of-040). Not scanned until 0.4.0-rc.1 is released, so no change in 0.4.0-rc.1 is made from its code. Seen since then |
-| `unseen-reserve` | New, chosen with the `unseen` ones. Kept for one round, if the results of unseen projects lead to a fix: it is then scanned with the fixed build and with the last release before it. Those of 0.3.0-rc.1 and 0.4.0-rc.1 led to none, so it has not been scanned |
+| `unseen-0.5.0` | New, chosen for 0.5.0 by [carrying that rule on](#the-unseen-projects-of-050) again. Not scanned until 0.5.0-rc.1 is released |
+| `unseen-reserve` | New, chosen with the `unseen` ones. Kept for one round, if the results of unseen projects lead to a fix: it is then scanned with the fixed build and with the last release before it. Those of 0.3.0-rc.1 and 0.4.0-rc.1 led to none, so it has not been scanned and is kept for 0.5.0 |
 
 The headline is all new projects when the first results lead to no fixes. When they do, the headline is the held-back projects on the release with the fixes, with the earlier numbers beside it, and the first projects scanned again are marked as seen during the fixes. The reserve has a row of its own beside the headline.
 
@@ -381,13 +382,13 @@ The headline is all new projects when the first results lead to no fixes. When t
 **A project scanned again with a later build** keeps its commit and the files drawn for recall:
 
 - **The draw is made again** over the new scan. A call's key leaves out the build, so a call keeps its place in the order. A new call can push an earlier one out of a group that has a limit.
-- **The draw also takes every finding that an earlier build lacks,** and every alert that it marks otherwise as a default, as the group `new`: see [Precision](#precision-1). It records each of them in `changes.tsv`, whatever group took it, with each named finding of the earlier build that the later one lacks, in test code too. For 0.3.0 and its release candidates the earlier build is 0.2.0-rc.1, the last one measured before it. For 0.4.0 and its release candidates it is 0.3.0-rc.1.
+- **The draw also takes every finding that an earlier build lacks,** and every alert that it marks otherwise as a default, as the group `new`: see [Precision](#precision-1). It records each of them in `changes.tsv`, whatever group took it, with each named finding of the earlier build that the later one lacks, in test code too. For 0.3.0 and its release candidates the earlier build is 0.2.0-rc.1, the last one measured before it. For 0.4.0 and its release candidates it is 0.3.0-rc.1, and for 0.5.0 and its release candidates 0.4.0-rc.1.
 - **A first label is copied from the last build labeled only when nothing about the call changed:** its group, path, line, rule, symbol and algorithm, the SARIF results on its line, its mark as a default, and its occurrence in the CBOM, apart from rules that other calls add to a component it shares. Every other call is labeled anew.
 - **The second labeler's tenth is drawn again** for the new build, so it can take calls whose first label was copied.
 - **Each call listed for recall gets a row for the new build,** with `found`, `named` and `covered` set from the new scan and the new build's README.
 - **The known projects are scanned again too.** Their row stays apart and is never the headline.
 
-Each commit is the head of the project's default branch when the list was made, early on 11 Dec 2026 (UTC), or, for the known projects, the commit already in use. The unseen projects, those of 0.4.0 too, are at the head of their default branch on the day their list was made, 22 Dec 2026 (UTC).
+Each commit is the head of the project's default branch when the list was made, early on 11 Dec 2026 (UTC), or, for the known projects, the commit already in use. The unseen projects, those of 0.4.0 and 0.5.0 too, are at the head of their default branch on the day their list was made, 22 Dec 2026 (UTC).
 
 ### The unseen projects
 
@@ -435,6 +436,28 @@ The 15th to the 25th in the order were taken, and the 25th was the third to pass
 - **A call that 0.4.0-rc.1 still misses is no reason for a fix.** It is counted, and a later version may add a rule for it.
 - **If their results lead to a fix,** of any size, the three are marked as seen, and `unseen-reserve` gets its one round.
 
+### The unseen projects of 0.5.0
+
+**Why new ones are needed.** 0.5.0 reads names that are written in another file: those that callers there pass, those of enums there, and those of some libraries' constants. These changes were picked from the calls that 0.4.0-rc.1 finds and cannot name in the 20 projects scanned so far. It also adds a few rules for calls of BouncyCastle that 0.4.0 does not find: `JcePEMEncryptorBuilder`, the one call that 0.4.0-rc.1 missed in the unseen projects of 0.4.0, and the provider's `SHA1.Digest` and `MD5.Digest`, a limit that Shorline's README lists. So figures from any of the 20 flatter it.
+
+**How they are chosen.** The rule is carried on once more, over the same list and in the same order. This was written before any of these projects was cloned:
+
+1. **The next in the order are taken,** from the 26th on, by steps 4 and 5 of [the rule](#the-unseen-projects): each is cloned at its commit in [unseen.tsv](unseen.tsv), its own test directories are listed, and its lines are counted.
+2. **The first three with 15 lines or more are pinned** in `projects.tsv` as `unseen-0.5.0`.
+3. **If fewer than three pass before the 100 run out,** those that passed are used.
+
+The 26th to the 38th in the order were taken, and the 38th was the third to pass. They are Nacos, with 21 lines, ThingsBoard, with 16, and DBeaver, with 24. Each project's own directories were listed, from names alone, before its lines were counted. The same three pass when only the directories that every project shares are left out, with 21, 16 and 45.
+
+`unseen-reserve` keeps its project, which has not been scanned.
+
+**How they are measured:** as [the unseen projects of 0.4.0](#the-unseen-projects-of-040) were, with 0.5.0-rc.1 in the place of 0.4.0-rc.1, and the released 0.4.0 in the place of 0.3.0.
+
+- **Both scans of a project are made on one day,** once 0.5.0-rc.1 is released, and neither earlier.
+- **Recall at both builds** gives the number of calls that gain a name, and of those that only 0.5.0-rc.1 finds. With three projects that number is rough.
+- **If 0.5.0-rc.1 finds and names nothing new there,** the results say so: the projects then show how Shorline does on new code, and not how the changes do.
+- **A call that 0.5.0-rc.1 still misses or cannot name is no reason for a fix.** It is counted, and a later version may read it.
+- **If their results lead to a fix,** of any size, the three are marked as seen, and `unseen-reserve` gets its one round.
+
 ## What 0.3.0 has to meet
 
 These conditions were written before any scan of 0.3.0, except for what the first one says of new TLS contexts and keys. That was added on 26 Dec 2026, before the release of 0.3.0-rc.1: see [Changes after the first scan](#changes-after-the-first-scan).
@@ -460,6 +483,15 @@ These conditions were written before any rule of 0.4.0 was added and before any 
   - a name that gains its parameter set: `ML-KEM` that becomes `ML-KEM-1024`, or `XDH` that becomes `X25519`;
   - the name of an engine that becomes part of the name of the mode it is built in, also where the two are on different lines: `DES` that becomes `DES-CFB`.
 - **A fix that comes from the unseen projects of 0.4.0** sends the fixed build to the `unseen-reserve` project, for its one round. That project has to meet the first three conditions by itself, not pooled with the others. If it does not, the change in 0.4.0 at fault is taken out. If no change in 0.4.0 is at fault, the release waits.
+
+## What 0.5.0 has to meet
+
+These conditions were written before any change of 0.5.0 was made and before any of its unseen projects was cloned. Most of the names that the changes add in the 20 projects scanned before were known by then, from a trial: the released 0.4.0 scanned copies of their files in which a call and the code that gives its name, such as a caller, an enum or a constant, stand in one file.
+
+- **No new finding is wrong,** in any project. This is the first condition of [0.3.0](#what-030-has-to-meet), with its rules for marks as a default, for `marks.tsv` and for a call that cannot be settled. A new name at a call that had a name before is a new finding too.
+- **The unseen projects of 0.5.0 meet the aim:** at least 90% of the alerts checked in their group `alert` are `correct`, pooled. That is the row `unseen-0.5.0 projects` in the table of calls that alert, outside test code, in `results.md`. With fewer than 20 alerts there, at most one may be wrong. Below that, the cause is fixed.
+- **No call loses a name that 0.4.0-rc.1 gives it,** or that 0.4.0 gives it in an unseen project of 0.5.0. There is no exception. What counts as no loss is what counted for [0.4.0](#what-040-has-to-meet).
+- **A fix that comes from the unseen projects of 0.5.0** sends the fixed build to the `unseen-reserve` project, for its one round. That project has to meet the first three conditions by itself, not pooled with the others. If it does not, the change in 0.5.0 at fault is taken out. If no change in 0.5.0 is at fault, the release waits.
 
 ## Test code
 
@@ -489,6 +521,8 @@ A pattern matches one directory per part, from the repository's root: `*` matche
   - Where the file has several calls of one algorithm, it looks at each in a copy of the project's Java files in which the others have another name.
   - Where that cannot show the mark either, it is `unclear`. The file also declares the name as a constant, two such calls stand on one line and count as one, one of the others is not found in the text, or the scan does not give the call its name.
 
+  A name that a caller in another file passes is `unclear` too. Shorline reads no calls from an excluded file, so in these scans the call does not get that name.
+
   Each call that is new, whose mark changed, or whose mark is `unclear` in either build is listed in `marks.tsv`. One labeler reads it in the code, by the rule on marks below, and writes the mark it should have, or `uncertain`. No second labeler checks these. The results say how many calls were read, how many marks are off, how many could not be told, and how many the labeler could not settle. The fourteen projects scanned before have 320 calls outside test code that do not alert, 75 of them keys, in a build of 0.3.0-rc.1 made before its release. The script told the mark of 319, each the same as the one Shorline's library gives the call, and one was `unclear`.
 - **The names of new TLS contexts and keys are checked there too,** since the draw leaves them out. The labeler writes whether the name is `right`, `wrong` or `uncertain`, by the rules on labels and on several names below. No second labeler can settle an `uncertain` one, so it counts as wrong, as a call does that neither labeler can settle. The names of all other new calls are labeled in `precision.tsv`. For those that do not alert, `marks.py count` stops when `changes.tsv` does not list one as new.
 - Calls that alert come from the SARIF file. The others, rated `fine` or not rated, come from the CBOM, from components whose confidence is `high` or `default`: a default names the algorithm the code passes unless it is given another. The CBOM also lists keys built from bytes, as components whose asset type is `related-crypto-material`; the draw leaves those out, since a key spec is counted apart, in `recall.tsv`. Only the list of lost findings and `marks.py` read them. And it lists name constants; `score.py` tells a call from a constant by its snippet: in a call, the symbol's last name is followed by `(`, such as `getInstance` for `Cipher.getInstance`, or `SHA256Digest` for `new SHA256Digest`, written with or without its package. It stops when an occurrence has no symbol or snippet, or when the snippet contradicts its component, such as a call in a component that holds only constants.
@@ -516,7 +550,10 @@ A pattern matches one directory per part, from the repository's root: `*` matche
 | --- | --- |
 | The code can pass several names: a local set in several branches, the two sides of `?:`, or a method that returns one of several names | Each finding is judged alone. It is `correct` when some path through the file passes that name to that call. Which path runs in practice is not the question |
 | A name that a caller in the same file passes as an argument, through any number of methods or a constructor | `correct` by the same test: some path through the file passes that name to that call |
-| A name from a table, an enum or a constant, as in `NAMES[i]` or `suite.digest()` | `correct` when the code reads that table, enum or constant at the call and it holds the name. Which index, key or constant occurs at run time is not the question |
+| A name that a caller in another file passes as an argument, through any number of methods or constructors, in any number of files | `correct` when the labeler can follow it from the place in the project where it is written to that call. The finding should be marked as a default, since other code can call the method too. So the note has the word `default`, and it names the file that passes the name |
+| The same, where only test code passes the name | `correct` as well: a test is a file of the project, and Shorline does not tell one from other code. The note has the words `only tests pass it`, and the results say how many alerts outside test code rest on such names alone |
+| A name that a caller passes to the method around the call and that this call never gets, such as one meant for a `Mac` in the other branch of an `if` that the caller's other argument picks | `wrong`, with the reason `algorithm` |
+| A name from a table, an enum or a constant, as in `NAMES[i]` or `suite.digest()` | `correct` when the code reads that table, enum or constant at the call, or on the way to it, and it holds the name. Which index, key or constant occurs at run time is not the question, and neither is whether any code passes that constant. This holds for one of another file too, also where a caller there reads it and passes on the name. It holds for a constant of a library as well: the labeler looks up its value in the library's own source or reference, never in Shorline, and the note says where |
 | No path passes the name to the call, such as one that is always replaced first, or one set just before a `return` or a `throw`. The same goes for a name the code rules out, such as that of `Suite.OLD` where the code can only use `Suite.NEW` | `wrong`, with the reason `algorithm` |
 | A default: the name the code passes unless a caller, a setter or another file sets another | `correct` by the same test: some path through the file passes that name. The note has the word `default`, and says so when every caller in the project is seen to set another name |
 | The mark itself is off: a default that nothing outside the file can change, or a finding with no mark where something can | The mark does not change the label. The note has the words `wrong mark`. A finding marked as a default that is none is not counted as a default, so its note starts with `wrong mark` |
@@ -552,7 +589,7 @@ Three rules on what one call is:
 
 - **A class built inline as the argument of another counted class is part of that call.** `new HMac(new SHA512Digest())` is one call, HMAC with SHA-512, and `new PKCS5S2ParametersGenerator(new SHA256Digest())` is one call, PBKDF2 with HMAC-SHA256. It is named only if the whole algorithm is.
 - **A spec given to a generator in the same method counts with the generator's call,** even on another line. A spec used any other way counts on its own.
-- **A call that can select several algorithms is one call.** Its `algorithm` lists every name the file shows for it, joined by ` or `, with `or parameter` added when code outside the file can set another. `parameter` alone means the file shows none. A constant of another file or of a library counts as a name the file shows.
+- **A call that can select several algorithms is one call.** Its `algorithm` lists every name the file shows for it, joined by ` or `, with `or parameter` added when code outside the file can set another. `parameter` alone means the file shows none. Some names count as shown by the file though they are written elsewhere: a constant of another file or of a library that it reads, the names in a table of another file that it reads, and those of an enum of another file that it reads, for each constant of the enum that can reach the call, whichever file picks it. A name from any other method of another file does not count.
 
 Counted apart, by kind, and not in recall:
 
@@ -574,10 +611,12 @@ Counted apart, by kind, and not in recall:
 4. **Found:** Shorline reports something at that line. A key built from bytes is no call, so one reported at that line does not count. **Named:** it reports the right algorithm there. A wrong algorithm counts as found, not named. Argon2's type is a detail, like a key size or a curve: a call reported as Argon2 is named, whatever its type. A key wrap is a detail too: an AES key wrap reported as AES is named. A key-derivation function is no detail: a key agreement reported without the one it runs is not named. `score.py score --scans` checks every `found` against the scan of its build. Where a call can select several algorithms:
    - It is named only when Shorline reports every name the file shows for it, and no wrong one. In a `switch` with cases for EC and DSA and RSA as the fallback, RSA alone is not enough. The note then has the word `partial`, and the cause is why the others were not read.
    - Names that only code outside the file can set do not count against it. So a call whose file shows one name, its default, is named when that default is reported. The note has the word `default`, and the results say how many calls are named only by a default.
+   - A constant, a table or an enum that the file reads counts as shown by the file, wherever it is declared. So where a call can get each name of an enum of another file, all of them have to be reported.
+   - From 0.5.0-rc.1 on, a call whose file shows no name, only a parameter or a field that callers in other files fill, is named when Shorline reports at least one name for it and each name it reports is `correct` by the rules on several names under [Precision](#precision-1). The labeler follows each of these names back to where it is written. Callers that Shorline did not find are not looked for, since that would mean reading the whole project for each call. So these calls show that the names given are right, and not that they are all. The note has the words `only other files name it`, and not the word `default`, so that no call is in both counts. Where only test code passes the names, it has the words `only tests pass it` too. The results say how many calls are named only this way, and how many of those only by tests: a scan that leaves out test code does not name them. At earlier builds such a call is not named.
 5. **Covered:** each call is also marked as going through an API that the README of the build measured says Shorline reads, or not. Recall is given over all calls and over covered calls.
 6. **Weights.** The groups are sampled at different rates, and calls in `other` files are mostly ones Shorline has no rule for, so mixing them unweighted would flatter recall. Each file stands for the files of its group that were not read: its weight is the group's size over the number read.
 7. **Pooled recall** is the weighted calls found over the weighted calls, summed over the projects. A project with more calls counts for more. Its 95% interval comes from drawing the files again with replacement, inside each project and group, 2,000 times by hash.
-8. **Each call not named gets a cause:** `other-file` (a constant in another file or library), `parameter` (a parameter or field), `config`, `no-rule`, `name-missing` (an algorithm or class name Shorline's tables lack), `wrong-name`, `wrapper` (the project's own method), `not-read` (a file Shorline skipped) or `bug`.
+8. **Each call not named gets a cause:** `other-file` (a constant, a table or an enum of another file, or a constant of a library), `parameter` (a parameter or field), `config`, `no-rule`, `name-missing` (an algorithm or class name Shorline's tables lack), `wrong-name`, `wrapper` (the project's own method), `not-read` (a file Shorline skipped) or `bug`.
 
 ## The second labeler
 
@@ -636,6 +675,9 @@ The first new projects were scanned on 12 Dec 2026. What changed in this method 
 | 30 Dec 2026 | The third rule on verdicts says that the call's own file has to show the small key | It said "the Java source", which can be read as the whole project. The figure was already taken from the call's own file, as the row of 15 Dec 2026 says. Helpers in Hutool, Spring Security and Sa-Token take a key from any caller, and the projects' tests pass some keys of 1024 bits. None of these calls counts, so no figure moves |
 | 30 Dec 2026 | In the unseen projects of 0.4.0, only a few short files of the 58 were read in full for recall. The others were searched for crypto keywords and read around what the search found | This departs from step 3 of recall, which has the labeler read each file. The list of 80 calls was finished before Shorline's output for any of these files was opened. Two more text searches of all 58 files, for the forms of call that count, found none missing from it |
 | 30 Dec 2026 | The first label of one call in Ghidra, `FSUtilities` line 461, is `MD5 or parameter`, not `MD5`, at both builds | The name comes from a public field of another file that is not `final`, so other code can set another. The second labeler, at 0.4.0-rc.1, listed it that way. The call is found and not named either way, so no figure moves |
+| 31 Dec 2026 | The role `unseen-0.5.0`, the rule that chooses its projects, and the conditions 0.5.0 has to meet | Most changes of 0.5.0 were picked from calls that 0.4.0-rc.1 cannot name or does not find in the 20 projects, so those cannot show how it does on other code. All of this was written before any of the changes was made and before any new project was cloned. Most of the names they would add in the 20 projects were known by then, from a trial. The rules for calls that 0.4.0 does not find were added to the plan for 0.5.0 once twelve of the new projects were cloned, before any scan of them or look at their code. They change neither the rule nor the conditions, and had not been tried |
+| 31 Dec 2026 | The rules on names that callers in other files pass, for precision and for recall, and on names from an enum, a table or a constant of another file, or from a constant of a library | 0.5.0 will report such names, and the rules covered one file. Written before any build that reports them, and after the trial that the conditions for 0.5.0 speak of. Apart from the eleven labels in the next row, no label changes |
+| 31 Dec 2026 | For recall, the names of an enum of another file count as names the file shows, and the labels of eleven calls are corrected to match, at every build | Constants and the one table of other files were labeled so already. These eleven calls take their name from an enum of another file and were labeled `parameter`: four in Spring Security, two each in Kafka, NiFi and Hutool, and one in WildFly Elytron. They now list the enum's names, with the cause `other-file`. So 0.5.0 has to report all of these names there, and not just one. At every build all eleven are found and none is named, so no share changes. Nine of them are in the new projects: at 0.1.0-rc.5, `parameter` falls from 93 to 84 there and `other-file` rises from 9 to 18 |
 
 ## Running it
 
