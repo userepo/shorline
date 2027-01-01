@@ -1,0 +1,47 @@
+# String constants of libraries that Java code passes as algorithm names.
+#
+# A library's source is not in the scanned tree, so the values of its
+# constants are here. A class that the tree declares itself is read from the
+# tree, and its entry here counts for nothing.
+#
+# Each [[class]] is one class:
+#
+#   name       the class, with its package
+#   constants  the value of each `static final String`, by its name
+#
+# Add a class with all its constants that can be part of an algorithm's name,
+# and take the values from the library's own source, never from memory.
+
+[[class]]
+# Android's source, `keystore/java/android/security/keystore/KeyProperties.java`
+# in `platform/frameworks/base`.
+name = "android.security.keystore.KeyProperties"
+
+[class.constants]
+KEY_ALGORITHM_RSA = "RSA"
+KEY_ALGORITHM_EC = "EC"
+KEY_ALGORITHM_XDH = "XDH"
+KEY_ALGORITHM_AES = "AES"
+KEY_ALGORITHM_3DES = "DESede"
+KEY_ALGORITHM_HMAC_SHA1 = "HmacSHA1"
+KEY_ALGORITHM_HMAC_SHA224 = "HmacSHA224"
+KEY_ALGORITHM_HMAC_SHA256 = "HmacSHA256"
+KEY_ALGORITHM_HMAC_SHA384 = "HmacSHA384"
+KEY_ALGORITHM_HMAC_SHA512 = "HmacSHA512"
+BLOCK_MODE_ECB = "ECB"
+BLOCK_MODE_CBC = "CBC"
+BLOCK_MODE_CTR = "CTR"
+BLOCK_MODE_GCM = "GCM"
+ENCRYPTION_PADDING_NONE = "NoPadding"
+ENCRYPTION_PADDING_PKCS7 = "PKCS7Padding"
+ENCRYPTION_PADDING_RSA_PKCS1 = "PKCS1Padding"
+ENCRYPTION_PADDING_RSA_OAEP = "OAEPPadding"
+SIGNATURE_PADDING_RSA_PKCS1 = "PKCS1"
+SIGNATURE_PADDING_RSA_PSS = "PSS"
+DIGEST_NONE = "NONE"
+DIGEST_MD5 = "MD5"
+DIGEST_SHA1 = "SHA-1"
+DIGEST_SHA224 = "SHA-224"
+DIGEST_SHA256 = "SHA-256"
+DIGEST_SHA384 = "SHA-384"
+DIGEST_SHA512 = "SHA-512"
