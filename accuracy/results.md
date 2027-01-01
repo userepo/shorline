@@ -589,32 +589,33 @@ Shares are weighted: a file stands for the files of its group that were not read
 
 | Build | Cause | Calls |
 | --- | --- | ---: |
-| 0.1.0-rc.2 | other-file | 11 |
-| 0.1.0-rc.2 | parameter | 84 |
+| 0.1.0-rc.2 | other-file | 18 |
+| 0.1.0-rc.2 | parameter | 77 |
 | 0.1.0-rc.2 | no-rule | 40 |
 | 0.1.0-rc.2 | name-missing | 5 |
-| 0.1.0-rc.3 | other-file | 11 |
-| 0.1.0-rc.3 | parameter | 125 |
+| 0.1.0-rc.3 | other-file | 20 |
+| 0.1.0-rc.3 | parameter | 116 |
 | 0.1.0-rc.3 | no-rule | 27 |
 | 0.1.0-rc.3 | name-missing | 3 |
-| 0.1.0-rc.5 | other-file | 11 |
-| 0.1.0-rc.5 | parameter | 124 |
+| 0.1.0-rc.5 | other-file | 20 |
+| 0.1.0-rc.5 | parameter | 115 |
 | 0.1.0-rc.5 | no-rule | 28 |
-| 0.2.0-rc.1 | other-file | 11 |
-| 0.2.0-rc.1 | parameter | 124 |
+| 0.2.0-rc.1 | other-file | 20 |
+| 0.2.0-rc.1 | parameter | 115 |
 | 0.2.0-rc.1 | no-rule | 18 |
-| 0.2.0 | parameter | 22 |
+| 0.2.0 | other-file | 2 |
+| 0.2.0 | parameter | 20 |
 | 0.2.0 | no-rule | 13 |
 | 0.2.0 | wrapper | 1 |
-| 0.3.0-rc.1 | other-file | 2 |
-| 0.3.0-rc.1 | parameter | 127 |
+| 0.3.0-rc.1 | other-file | 13 |
+| 0.3.0-rc.1 | parameter | 116 |
 | 0.3.0-rc.1 | no-rule | 31 |
 | 0.3.0-rc.1 | wrapper | 1 |
 | 0.3.0 | other-file | 6 |
 | 0.3.0 | parameter | 5 |
 | 0.3.0 | no-rule | 1 |
-| 0.4.0-rc.1 | other-file | 9 |
-| 0.4.0-rc.1 | parameter | 135 |
+| 0.4.0-rc.1 | other-file | 20 |
+| 0.4.0-rc.1 | parameter | 124 |
 | 0.4.0-rc.1 | no-rule | 4 |
 | 0.4.0-rc.1 | wrapper | 1 |
 
@@ -694,11 +695,11 @@ The SHA-256 of every file these tables come from. The same files give the same t
 
 | File | SHA-256 |
 | --- | --- |
-| `score.py` | `c7d8a9453eda1dffdc48163b762bb25e42c821731f907872207476412c72b219` |
-| `projects.tsv` | `3dfd9b04b449ff35ddfda572358032e511b3ba64e538b0cda3dc5aefe8376659` |
+| `score.py` | `b64ae4194dc96ae48d6354b0f294becaa53956c5d647248e270a55151494add3` |
+| `projects.tsv` | `b2c542e10138c7163f3bd4425b85d2a19fdba9c6dc08d35d34ce2d880e4eecd8` |
 | `labels/precision.tsv` | `fc8d51287327e8eae619824c24ffa4635dc3262a6a8ed3087615dcd9fc6135c6` |
 | `labels/files.tsv` | `815174973ede5f74912b7e3ccf51c56ab318bc263e608c64f498e8849eac3009` |
-| `labels/recall.tsv` | `2e1012bde5cb586e02948b9f7973b39dc9e4c7d62b783d2dd079853a6fc85b60` |
+| `labels/recall.tsv` | `e8d3ea8b81ffda679491afbb575d7940751fc3ee71edecc601fb1bdde47c506a` |
 | `labels/second-precision.tsv` | `cb52b7b5f7abdc357956865ae50316afa27dd9356b4a22fe527d6758f714fcf6` |
 | `labels/second-files.tsv` | `0d1bfac561a536933484ca2b2759cc3a902e20efbedae67a9201290fea52e7e5` |
 | `labels/second-recall.tsv` | `8a747801b48470c04d3bccc0c602199681559c5541382d1d7b98ab2b36152727` |

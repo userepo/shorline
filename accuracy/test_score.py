@@ -728,14 +728,15 @@ class NewFindingsTest(Fixture):
                 self.assertEqual(score.pools(named), [(f"{role} projects", ["harbor"]), ("all new projects", [])])
         self.draw_later()
 
-    def test_the_unseen_projects_of_two_releases_are_not_pooled_together(self):
+    def test_the_unseen_projects_of_each_release_are_pooled_apart(self):
         with self.projects.open("a", encoding="utf-8", newline="\n") as file:
-            for name, role in (("quay", "unseen"), ("mole", "unseen-0.4.0")):
+            for name, role in (("pier", "unseen-0.5.0"), ("quay", "unseen"), ("mole", "unseen-0.4.0")):
                 file.write(f"{name}\t{role}\thttps://example.invalid/{name}\t{'1' * 40}\t-\n")
         self.assertEqual(score.pools(score.read_projects(self.projects)), [
             ("first projects", ["harbor"]),
             ("unseen projects", ["quay"]),
             ("unseen-0.4.0 projects", ["mole"]),
+            ("unseen-0.5.0 projects", ["pier"]),
             ("all new projects", ["harbor"]),
         ])
 
@@ -1236,11 +1237,11 @@ class ResultsTest(unittest.TestCase):
 
 
 class UnseenTest(unittest.TestCase):
-    def test_the_unseen_projects_are_the_first_seven_of_the_list_that_pass(self):
+    def test_the_unseen_projects_are_the_first_ten_of_the_list_that_pass(self):
         """unseen.tsv and projects.tsv follow the rule in README.md: the
         repositories not left out are taken in the order of their hash,
-        until seven have 15 lines or more: four for 0.3.0, then three for
-        0.4.0."""
+        until ten have 15 lines or more: four for 0.3.0, then three each for
+        0.4.0 and 0.5.0."""
         here = pathlib.Path(score.__file__).resolve().parent
         columns = ("rank", "repository", "stars", "left_out", "commit", "lines")
         rows = score.read_tsv(here / "unseen.tsv", columns)
@@ -1252,12 +1253,12 @@ class UnseenTest(unittest.TestCase):
         self.assertEqual(taken, order[:len(taken)])
         self.assertEqual({row["lines"] for row in rows if row["left_out"] != "-"}, {"-"})
         passed = [row for row in taken if int(row["lines"]) >= 15]
-        self.assertEqual(len(passed), 7)
+        self.assertEqual(len(passed), 10)
         self.assertEqual(taken[-1], passed[-1])
         projects = score.read_projects(here / "projects.tsv").values()
         pinned = [(project["role"], project["url"], project["commit"])
                   for project in projects if project["role"] in score.UNSEEN_ROLES]
-        roles = ["unseen"] * 3 + ["unseen-reserve"] + ["unseen-0.4.0"] * 3
+        roles = ["unseen"] * 3 + ["unseen-reserve"] + ["unseen-0.4.0"] * 3 + ["unseen-0.5.0"] * 3
         self.assertEqual(pinned, [(role, f"https://github.com/{row['repository']}", row["commit"])
                                   for role, row in zip(roles, passed)])
 
