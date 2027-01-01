@@ -16,6 +16,10 @@
 //! 3. When the file declares none: what the imports bring in and, for a
 //!    type, the types of the file's own package.
 //!
+//! A few classes of libraries are known too, from a table. One of them counts
+//! only where the code names it in full or imports it, and no type of the tree
+//! could be meant instead.
+//!
 //! A declaration that is known to be there but cannot be seen leaves the
 //! name unread. Two cases are passed over, since a name would hardly ever be
 //! read otherwise: a supertype outside the index, and a type of the file's
@@ -26,9 +30,10 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
+use crate::analyzer::{MAX_NAME_BYTES, MAX_VALUE_HOPS};
 use crate::declarations::{
     BodyIndex, DeclarationIndex, Declarations, FieldValue, FileIndex, ImportKind, Inheritable,
-    MAX_PATH_BYTES, Sought, TypeBody,
+    MAX_PATH_BYTES, Part, Sought, TypeBody,
 };
 use crate::scope::VariableIndex;
 
@@ -73,8 +78,19 @@ pub(crate) enum Sources {
     /// All the search finds in the tree, and what the calls in the file pass
     /// to a parameter.
     All,
+    /// The same without texts joined with `+`, constants of libraries, and
+    /// fields of other files that can change.
+    Plain,
     /// Only what the file itself declares around the name.
     Near,
+}
+
+/// Whether the searches for a file had enough steps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Steps {
+    Enough,
+    /// From there on, each name was read as its own file alone shows it.
+    RanOut,
 }
 
 /// What a search says.
@@ -102,16 +118,37 @@ pub(crate) enum Meant {
     /// The text of the one constant of another file it means, or the one
     /// text that several constants share.
     Text {
+        /// All of it, with the spaces at its ends. It can be empty.
         text: Rc<str>,
+        /// Whether all that the name could mean have the same spaces there.
+        is_exact: bool,
         /// The most names between such a constant and its text: 0 for a
         /// constant declared with the text itself.
         hops: usize,
+        /// Whether one of them is not `final`, so that code not read here can
+        /// give it another text.
+        may_change: bool,
+        /// Whether [`Sources::Plain`] has them.
+        is_plain: bool,
         /// Those of the constants that this file declares.
         own: Vec<VariableIndex>,
         /// A local or a parameter that the name could mean too. The text
         /// stands only where that can hold nothing else.
         local: Option<VariableIndex>,
     },
+}
+
+impl Meant {
+    /// Whether it is a text that code not read here can change.
+    pub(crate) fn may_change(&self) -> bool {
+        matches!(
+            self,
+            Self::Text {
+                may_change: true,
+                ..
+            }
+        )
+    }
 }
 
 /// A variable of this file and the place of its declaration.
@@ -127,6 +164,8 @@ enum FileRef {
     /// The file being scanned.
     Own,
     Other(FileIndex),
+    /// None: a class of the table of library constants.
+    Library(FileIndex),
 }
 
 /// Whether the `private` members of a type count where a name is written.
@@ -141,6 +180,13 @@ enum Private {
 struct TypeRef {
     file: FileRef,
     body: BodyIndex,
+}
+
+impl TypeRef {
+    /// Whether a library declares it, and no file of the tree.
+    fn is_of_library(&self) -> bool {
+        matches!(self.file, FileRef::Library(_))
+    }
 }
 
 /// Where a name is written.
@@ -252,10 +298,14 @@ fn joined<'name>(names: impl Iterator<Item = &'name str>) -> Option<String> {
 pub(crate) struct Search<'files> {
     own: &'files Declarations,
     index: &'files DeclarationIndex,
+    /// The classes of libraries whose constants are known.
+    libraries: &'files DeclarationIndex,
     /// The file being scanned, when it is in the index too.
     own_index: Option<FileIndex>,
     /// The steps that all searches may take together.
     most_steps: usize,
+    /// Whether it reads the texts that [`Sources::Plain`] lacks.
+    reads_all: bool,
     /// What was found so far. Each use borrows it for one step, never
     /// across another search.
     state: RefCell<State>,
@@ -264,10 +314,18 @@ pub(crate) struct Search<'files> {
 /// The text of a constant.
 #[derive(Debug, Clone)]
 struct Constant {
+    /// All of it, with the spaces at its ends. It can be empty.
     text: Rc<str>,
+    /// Whether every declaration it could come from has the same spaces there.
+    is_exact: bool,
     /// The names between the constant and the text: 0 for one declared with
     /// the text itself.
     hops: usize,
+    /// Whether it, or one it takes its text from, is not `final`.
+    may_change: bool,
+    /// Whether it, and each that it takes its text from, is a `static final`
+    /// constant of the tree that is declared with a text or a name alone.
+    is_plain: bool,
 }
 
 /// What the search for a [`WrittenField`] found.
@@ -299,6 +357,8 @@ struct State {
     texts: HashMap<(TypeRef, Box<str>), Option<Constant>>,
     /// The constants whose text is being read.
     reading: HashSet<(TypeRef, Box<str>)>,
+    /// How often too many constants were being read to start on one more.
+    texts_cut: usize,
     /// How often a search for a type ended early, since it came back to
     /// itself or too many were under way. What is found around such an end
     /// holds only there.
@@ -319,18 +379,37 @@ impl State {
 }
 
 impl<'files> Search<'files> {
-    /// The search for a file of `size` bytes that declares `own`.
+    /// The search for a file of `size` bytes that declares `own`. It reads
+    /// the texts of other files that `sources` has.
     pub(crate) fn new(
         own: &'files Declarations,
         index: &'files DeclarationIndex,
+        libraries: &'files DeclarationIndex,
         size: usize,
+        sources: Sources,
     ) -> Self {
         Self {
             own,
             index,
+            libraries,
             own_index: index.file_at(&own.path),
             most_steps: BASE_STEPS.saturating_add(size / BYTES_PER_STEP),
+            reads_all: sources == Sources::All,
             state: RefCell::default(),
+        }
+    }
+
+    /// Whether it reads the texts that [`Sources::Plain`] lacks.
+    pub(crate) fn reads_all(&self) -> bool {
+        self.reads_all
+    }
+
+    /// Whether the steps were enough so far.
+    pub(crate) fn steps(&self) -> Steps {
+        if self.is_spent_by(0) {
+            Steps::RanOut
+        } else {
+            Steps::Enough
         }
     }
 
@@ -459,7 +538,7 @@ impl<'files> Search<'files> {
         let variables = &self.fields_named(name, place, nearest).all;
         let types = self.types_named(name, place);
         variables.found.is_empty()
-            && types.found.is_empty()
+            && types.found.iter().all(TypeRef::is_of_library)
             && !variables.is_cut
             && !types.is_cut
             && !self.is_spent_by(0)
@@ -468,7 +547,8 @@ impl<'files> Search<'files> {
     /// Whether `path`, written at `place` before a dot, is the name of a type
     /// that a file of the tree declares, unless a variable has its first name.
     pub(crate) fn is_type(&self, path: &[String], place: usize) -> bool {
-        !self.types_at(path, self.place(place)).found.is_empty()
+        let types = self.types_at(path, self.place(place));
+        !types.found.iter().all(TypeRef::is_of_library)
     }
 
     /// Whether the plain name `name`, written at `place`, could be a field
@@ -547,6 +627,7 @@ impl<'files> Search<'files> {
         match file {
             FileRef::Own => Some(self.own),
             FileRef::Other(index) => self.index.file(index),
+            FileRef::Library(index) => self.libraries.file(index),
         }
     }
 
@@ -585,10 +666,19 @@ impl<'files> Search<'files> {
             }
             FieldRef::Of(_) => true,
         });
-        let Constant { text, hops } = self.one_text(name, &constants)?;
+        let Constant {
+            text,
+            is_exact,
+            hops,
+            may_change,
+            is_plain,
+        } = self.one_text(name, &constants)?;
         Some(Meant::Text {
             text,
+            is_exact,
             hops,
+            may_change,
+            is_plain,
             own: constants
                 .found
                 .iter()
@@ -603,14 +693,15 @@ impl<'files> Search<'files> {
         match field {
             FieldRef::Local(variable) => Some(variable),
             FieldRef::Of(ty) if ty.file == FileRef::Own => {
-                Some(self.body(ty)?.fields.get(name)?.variable)
+                self.body(ty)?.fields.get(name)?.variable
             }
             FieldRef::Of(_) => None,
         }
     }
 
     /// The one text that every candidate is a constant for, with the most
-    /// names it takes to get to it.
+    /// names it takes to get to it. Spaces at the ends do not count: no name
+    /// of an algorithm has any.
     fn one_text(&self, name: &str, fields: &Candidates<FieldRef>) -> Option<Constant> {
         if fields.is_unseen || fields.is_cut {
             return None;
@@ -623,9 +714,12 @@ impl<'files> Search<'files> {
             let constant = self.text(*ty, name)?;
             one = match one {
                 None => Some(constant),
-                Some(first) if first.text == constant.text => Some(Constant {
+                Some(first) if first.text.trim() == constant.text.trim() => Some(Constant {
+                    is_exact: first.is_exact && constant.is_exact && first.text == constant.text,
                     text: first.text,
                     hops: first.hops.max(constant.hops),
+                    may_change: first.may_change || constant.may_change,
+                    is_plain: first.is_plain && constant.is_plain,
                 }),
                 Some(_) => return None,
             };
@@ -638,43 +732,93 @@ impl<'files> Search<'files> {
     /// another.
     fn text(&self, ty: TypeRef, name: &str) -> Option<Constant> {
         let body = self.body(ty)?;
-        let path = match &body.fields.get(name)?.value {
+        let field = body.fields.get(name)?;
+        if !self.reads_all && (field.may_change || matches!(field.value, FieldValue::Joined(_))) {
+            return None;
+        }
+        match &field.value {
             FieldValue::Text(text) => {
                 return Some(Constant {
                     text: Rc::from(&**text),
+                    is_exact: true,
                     hops: 0,
+                    may_change: field.may_change,
+                    is_plain: !field.may_change && !ty.is_of_library(),
                 });
             }
-            FieldValue::Name(path) => path,
+            FieldValue::Name(_) | FieldValue::Joined(_) => {}
             FieldValue::Other => return None,
-        };
+        }
         let key = (ty, Box::from(name));
-        {
+        let (depth, cut_before) = {
             let mut state = self.state.borrow_mut();
             if let Some(known) = state.texts.get(&key) {
                 return known.clone();
             }
-            if state.reading.len() >= MAX_NESTED_SEARCHES || !state.reading.insert(key.clone()) {
+            let depth = state.reading.len();
+            if depth >= MAX_NESTED_SEARCHES {
+                state.texts_cut = state.texts_cut.saturating_add(1);
+                return None;
+            }
+            if !state.reading.insert(key.clone()) {
+                return None;
+            }
+            (depth, state.texts_cut)
+        };
+        let place = Place {
+            file: ty.file,
+            body: Some(ty.body),
+            at: body.range.start,
+        };
+        let given = match &field.value {
+            FieldValue::Name(path) => self.text_at(path, place),
+            FieldValue::Joined(parts) => self.joined_text(parts, place),
+            FieldValue::Text(_) | FieldValue::Other => None,
+        };
+        let text = given.map(|constant| Constant {
+            hops: constant.hops.saturating_add(1),
+            may_change: constant.may_change || field.may_change,
+            is_plain: constant.is_plain && !field.may_change,
+            ..constant
+        });
+        let mut state = self.state.borrow_mut();
+        state.reading.remove(&key);
+        // One near the end of a chain that was cut short can be read when it
+        // is the first. One further up takes too many names from anywhere.
+        let is_whole = state.texts_cut == cut_before;
+        if is_whole || depth.saturating_add(MAX_VALUE_HOPS) <= MAX_NESTED_SEARCHES {
+            state.texts.insert(key, text.clone());
+        }
+        text
+    }
+
+    /// The text that `parts`, written at `place`, make together, when each
+    /// is a text that cannot change.
+    fn joined_text(&self, parts: &[Part], place: Place) -> Option<Constant> {
+        let mut text = String::new();
+        let mut hops = 0;
+        for part in parts {
+            match part {
+                Part::Text(literal) => text.push_str(literal),
+                Part::Name(path) => {
+                    let constant = self
+                        .text_at(path, place)
+                        .filter(|one| one.is_exact && !one.may_change)?;
+                    hops = hops.max(constant.hops);
+                    text.push_str(&constant.text);
+                }
+            }
+            if text.len() > MAX_NAME_BYTES {
                 return None;
             }
         }
-        let text = self
-            .text_at(
-                path,
-                Place {
-                    file: ty.file,
-                    body: Some(ty.body),
-                    at: body.range.start,
-                },
-            )
-            .map(|constant| Constant {
-                hops: constant.hops.saturating_add(1),
-                ..constant
-            });
-        let mut state = self.state.borrow_mut();
-        state.reading.remove(&key);
-        state.texts.insert(key, text.clone());
-        text
+        Some(Constant {
+            text: text.into(),
+            is_exact: true,
+            hops,
+            may_change: false,
+            is_plain: false,
+        })
     }
 
     /// The text of the constant that `path` names where it is written.
@@ -756,6 +900,9 @@ impl<'files> Search<'files> {
         nearest: Option<Nearest>,
     ) -> Candidates<FieldRef> {
         let mut all = Candidates::default();
+        // What an import of every `static` member of a library's class brings
+        // in, which counts only where the tree gives nothing.
+        let mut of_library = Candidates::default();
         let Some(file) = self.file(place.file) else {
             return all;
         };
@@ -774,7 +921,7 @@ impl<'files> Search<'files> {
             let field = body.fields.get(name);
             if let Some(nearest) = nearest
                 && body.range.contains(&nearest.place)
-                && field.is_none_or(|field| field.variable != nearest.variable)
+                && field.is_none_or(|field| field.variable != Some(nearest.variable))
             {
                 all.add(FieldRef::Local(nearest.variable));
                 return all;
@@ -822,13 +969,22 @@ impl<'files> Search<'files> {
                 ImportKind::StaticOnDemand => {
                     let types = self.types_in_full(&import.path, place.file);
                     all.is_cut |= types.is_cut;
-                    all.has_outside |= types.found.is_empty();
+                    // Not every field of a library's class is known.
+                    all.has_outside |= types.found.iter().all(TypeRef::is_of_library);
                     for ty in &types.found {
-                        self.member_fields(*ty, name, place.file, &mut all);
+                        let found = if ty.is_of_library() {
+                            &mut of_library
+                        } else {
+                            &mut all
+                        };
+                        self.member_fields(*ty, name, place.file, found);
                     }
                 }
                 ImportKind::Type | ImportKind::OnDemand => {}
             }
+        }
+        if all.found.is_empty() {
+            all.merge(&of_library);
         }
         all
     }
@@ -940,6 +1096,9 @@ impl<'files> Search<'files> {
             };
             let mut types = Candidates::default();
             self.top_types(package, top, &mut types);
+            if types.found.is_empty() {
+                self.library_types(package, top, &mut types);
+            }
             all.merge(&self.nested(types, names, from));
             if all.is_cut {
                 break;
@@ -948,7 +1107,7 @@ impl<'files> Search<'files> {
         all
     }
 
-    /// Adds the top-level types called `name` in `package`.
+    /// Adds the top-level types of the tree called `name` in `package`.
     fn top_types(&self, package: &str, name: &str, all: &mut Candidates<TypeRef>) {
         if self.is_spent() {
             return;
@@ -967,6 +1126,20 @@ impl<'files> Search<'files> {
                 body: *body,
             });
         self.add_types(own.chain(others), all);
+    }
+
+    /// Adds the class of a library called `name` in `package`, when its
+    /// constants are known.
+    fn library_types(&self, package: &str, name: &str, all: &mut Candidates<TypeRef>) {
+        if !self.reads_all {
+            return;
+        }
+        let types = self.libraries.tops(package, name).iter();
+        let types = types.map(|(file, body)| TypeRef {
+            file: FileRef::Library(*file),
+            body: *body,
+        });
+        self.add_types(types, all);
     }
 
     /// Adds each of `types`, up to a limit.
@@ -1009,6 +1182,10 @@ impl<'files> Search<'files> {
     /// The search behind [`Self::types_named`].
     fn find_types(&self, name: &str, place: Place) -> Candidates<TypeRef> {
         let mut all = Candidates::default();
+        // What an import of a library's whole package brings in, which counts
+        // only where the tree gives nothing: a class of the file's own package
+        // hides it.
+        let mut of_library = Candidates::default();
         let Some(file) = self.file(place.file) else {
             return all;
         };
@@ -1067,6 +1244,7 @@ impl<'files> Search<'files> {
                 ImportKind::OnDemand | ImportKind::StaticOnDemand => {
                     if import.kind == ImportKind::OnDemand {
                         self.top_types(&import.path, name, &mut all);
+                        self.library_types(&import.path, name, &mut of_library);
                     }
                     let types = self.types_in_full(&import.path, place.file);
                     all.is_cut |= types.is_cut;
@@ -1077,6 +1255,9 @@ impl<'files> Search<'files> {
             }
         }
         self.top_types(&file.package, name, &mut all);
+        if all.found.is_empty() {
+            all.merge(&of_library);
+        }
         all
     }
 
@@ -1201,15 +1382,18 @@ impl<'files> Search<'files> {
                     }
                     let types = self.types_at(path, place);
                     all.is_cut |= types.is_cut;
-                    // One that cannot be seen is outside the tree.
-                    all.has_outside |= types.is_unseen || types.found.is_empty();
+                    // One that cannot be seen is outside the tree, and so is
+                    // that of a library.
+                    let mut found = types.found;
+                    found.retain(|ty| !ty.is_of_library());
+                    all.has_outside |= types.is_unseen || found.is_empty();
                     if types.is_unseen {
                         continue;
                     }
-                    if self.is_spent_by(types.found.len()) {
+                    if self.is_spent_by(found.len()) {
                         return all;
                     }
-                    for found in &types.found {
+                    for found in &found {
                         if all.found.contains(found) {
                             continue;
                         }
@@ -1239,7 +1423,8 @@ pub(crate) mod tests {
 
     use shorline_core::{Confidence, FindingKind};
 
-    use super::{Answer, Meant, Search};
+    use super::{Answer, MAX_NESTED_SEARCHES, Meant, Search, Sources};
+    use crate::analyzer::{MAX_NAME_BYTES, MAX_PARTS};
     use crate::{Analyzer, ClassFiles, DeclarationIndex, Declarations, Scan, Sought};
 
     /// The files of a tree, each with its path and its source.
@@ -1442,7 +1627,14 @@ pub(crate) mod tests {
             ("(Marks.SEAL)", "SHA-384"),
             ("Buoys.DEEP", "unknown"),
             ("LOST", "unknown"),
-            ("\"SHA-\" + \"256\"", "unknown"),
+            ("\"SHA-\" + \"256\"", "SHA-256"),
+            ("\"\" + (SEAL + \"\")", "SHA-384"),
+            ("Marks.Old.SEAL + \"\"", "SHA-1"),
+            ("\"\" + Buoys.DEEP", "unknown"),
+            ("\"SHA-\" + LOST", "unknown"),
+            ("\"SHA-\" + 256", "unknown"),
+            ("\"SHA-\" - \"256\"", "unknown"),
+            ("\"\" + \" \"", "unknown"),
         ] {
             let files = chain(last);
             let mut others: Vec<(&str, &str)> = files
@@ -1459,11 +1651,40 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn only_a_static_final_string_with_a_literal_is_a_text() {
+    fn a_static_string_with_a_literal_is_a_text() {
         for (declaration, expected) in [
             ("static final String SEAL = \"MD5\";", "MD5"),
             ("final static java.lang.String SEAL = (\"MD5\");", "MD5"),
-            ("static String SEAL = \"MD5\";", "unknown"),
+            // One that is not `final` can hold another.
+            ("static String SEAL = \"MD5\";", "MD5?"),
+            ("static String SEAL = \"MD\" + \"5\";", "MD5?"),
+            ("private static String SEAL = \"MD5\";", "unknown"),
+            ("static String SEAL;", "unknown"),
+            ("String SEAL = \"MD5\";", "unknown"),
+            // The field of another class that has its name does not count.
+            (
+                "static final String SEAL = \"MD5\";\n\
+                 static class Old { static String SEAL; static { SEAL = pick(); } }",
+                "MD5",
+            ),
+            ("static Object SEAL = \"MD5\";", "unknown"),
+            // As its class is set up, the other takes the place of the first.
+            (
+                "static String SEAL = \"MD5\";\nstatic { SEAL = pick(); }",
+                "unknown",
+            ),
+            (
+                "static String SEAL = \"MD5\";\nstatic { Tides.SEAL = pick(); }",
+                "unknown",
+            ),
+            (
+                "static { LAST = pick(); }\nstatic String SEAL = \"MD5\", LAST;",
+                "MD5?",
+            ),
+            (
+                "static String SEAL = \"MD5\";\nstatic void set(String seal) { SEAL = seal; }",
+                "MD5?",
+            ),
             ("final String SEAL = \"MD5\";", "unknown"),
             ("static final Object SEAL = \"MD5\";", "unknown"),
             (
@@ -1485,6 +1706,708 @@ pub(crate) mod tests {
             "package org.harborline.docks;\nenum Suite { SEAL, MD5 }",
         );
         assert_eq!(dock_reads("", "", "", "Suite.MD5", &[suite]), "unknown");
+    }
+
+    #[test]
+    fn a_field_of_another_file_that_can_change_gives_a_default() {
+        let tides = (
+            "docks/Tides.java",
+            r#"package org.harborline.docks;
+            class Tides {
+                static String SEAL = "MD5";
+                static final String FIXED = SEAL;
+                static final String JOINED = SEAL + "";
+            }"#,
+        );
+        for (header, members, name, expected) in [
+            ("", "", "Tides.SEAL", "MD5?"),
+            ("extends Tides", "", "SEAL", "MD5?"),
+            // A constant that takes its value is no surer than that is.
+            ("", "", "Tides.FIXED", "MD5?"),
+            ("", "static final String OWN = Tides.SEAL;", "OWN", "MD5?"),
+            // A join is read only when each part is sure.
+            ("", "", "Tides.JOINED", "unknown"),
+            ("", "", r#"Tides.SEAL + """#, "unknown"),
+            // The file gives it another value.
+            (
+                "",
+                "void set(String seal) { Tides.SEAL = seal; }",
+                "Tides.SEAL",
+                "unknown",
+            ),
+            (
+                "",
+                "void set(String seal) { pick().SEAL = seal; }",
+                "Tides.SEAL",
+                "unknown",
+            ),
+            (
+                "extends Tides",
+                "void set(String seal) { SEAL = seal; }",
+                "SEAL",
+                "unknown",
+            ),
+        ] {
+            assert_eq!(
+                dock_reads("", header, members, name, &[tides]),
+                expected,
+                "class Dock {header} {{ {members} }}: {name}"
+            );
+        }
+        // Two that it could mean agree, and one of them can change.
+        let marks = (
+            "marks/Tides.java",
+            r#"package org.harborline.marks;
+            public class Tides { public static final String SEAL = "MD5"; }"#,
+        );
+        let imports = "import org.harborline.marks.*;";
+        assert_eq!(
+            dock_reads(imports, "", "", "Tides.SEAL", &[marks, tides]),
+            "MD5?"
+        );
+        let open = marks.1.replace("static final", "static");
+        let fixed = tides.1.replace("static String", "static final String");
+        let others = [(marks.0, open.as_str()), (tides.0, fixed.as_str())];
+        assert_eq!(dock_reads(imports, "", "", "Tides.SEAL", &others), "MD5?");
+    }
+
+    #[test]
+    fn a_part_of_another_file_keeps_its_spaces_and_can_be_empty() {
+        let long = "X".repeat(129);
+        let tides = format!(
+            r#"package org.harborline.docks;
+            class Tides {{
+                static final String NONE = "", SPACE = " ", NAMED = NONE;
+                static final String BOTH = NONE + SPACE;
+                static final String SEAL = NONE + "MD5";
+                static final String START = "SHA-", WIDE = "SHA- ";
+                static final String LATE = WIDE + "256";
+                static final String LONG = "{long}";
+            }}"#
+        );
+        let tides = ("docks/Tides.java", tides.as_str());
+        for (name, expected) in [
+            (r#""MD5" + Tides.NONE"#, "MD5"),
+            (r#"Tides.SPACE + "MD5" + Tides.SPACE"#, "MD5"),
+            (r#""MD5" + Tides.NAMED"#, "MD5"),
+            (r#""MD5" + Tides.BOTH"#, "MD5"),
+            ("Tides.SEAL", "MD5"),
+            (r#"Tides.START + "256""#, "SHA-256"),
+            (r#""SHA-" + Tides.NONE + "256""#, "SHA-256"),
+            // A space inside the name stays there.
+            (r#"Tides.WIDE + "256""#, "SHA- 256"),
+            (r#""SHA-" + Tides.SPACE + "256""#, "SHA- 256"),
+            ("Tides.LATE", "SHA- 256"),
+            // Alone, none of them is a name.
+            ("Tides.NONE", "unknown"),
+            ("Tides.SPACE", "unknown"),
+            ("Tides.BOTH", "unknown"),
+            ("Tides.NONE + Tides.SPACE", "unknown"),
+            ("Tides.LONG", "unknown"),
+            (r#"old ? Tides.NONE : "MD5""#, "MD5?"),
+        ] {
+            let members = "static boolean old;";
+            assert_eq!(
+                dock_reads("", "", members, name, &[tides]),
+                expected,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn texts_that_differ_in_spaces_alone_are_one_name_and_no_part() {
+        // `SEAL` can be the inherited one or, by `around`, the one of the class
+        // around it or the local.
+        for (around, local) in [("static final String SEAL", ""), ("", "String SEAL")] {
+            for (text, after, expected) in [
+                ("MD5", "", "MD5"),
+                ("MD5", " + \"\"", "MD5"),
+                ("MD5 ", "", "MD5"),
+                ("MD5 ", " + \"\"", "unknown"),
+            ] {
+                let declared = |start: &str| match start {
+                    "" => String::new(),
+                    start => format!("{start} = \"{text}\";"),
+                };
+                let dock = format!(
+                    "package org.harborline.docks;\nimport java.security.MessageDigest;\n\
+                     class Dock {{ {}\nObject berth() {{ {}\n\
+                     return new Tides() {{ Object seal() throws Exception {{\n\
+                     return MessageDigest.getInstance(SEAL{after}); }} }}; }} }}",
+                    declared(around),
+                    declared(local)
+                );
+                let tides = (
+                    "docks/Tides.java",
+                    "package org.harborline.docks;\n\
+                     class Tides { static final String SEAL = \"MD5\"; }",
+                );
+                assert_eq!(
+                    read(&[("docks/Dock.java", &dock), tides]),
+                    expected,
+                    "{dock}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_text_whose_spaces_are_not_sure_stays_so_through_other_constants() {
+        // `NAME` in `Inner` can be the inherited one or the one around it.
+        let buoys = |around: &str| {
+            format!(
+                "package org.harborline.docks;\n\
+                 class Buoys {{ static final String NAME = \"{around}\";\n\
+                 static class Inner extends Tides {{\n\
+                 static final String SEAL = NAME, MORE = NAME + \"\"; }} }}"
+            )
+        };
+        let tides = (
+            "docks/Tides.java",
+            "package org.harborline.docks;\nclass Tides { static final String NAME = \"MD5\"; }",
+        );
+        for (around, name, expected) in [
+            ("MD5", "Buoys.Inner.SEAL", "MD5"),
+            ("MD5", r#"Buoys.Inner.SEAL + """#, "MD5"),
+            ("MD5", "Buoys.Inner.MORE", "MD5"),
+            ("MD5 ", "Buoys.Inner.SEAL", "MD5"),
+            ("MD5 ", r#"Buoys.Inner.SEAL + """#, "unknown"),
+            ("MD5 ", "Buoys.Inner.MORE", "unknown"),
+        ] {
+            let buoys = buoys(around);
+            assert_eq!(
+                dock_reads("", "", "", name, &[("docks/Buoys.java", &buoys), tides]),
+                expected,
+                "`{around}`: {name}"
+            );
+        }
+        // One of two with the same text is not sure.
+        for (around, after, expected) in [
+            ("MD5", " + \"\"", "MD5"),
+            ("MD5 ", "", "MD5"),
+            ("MD5 ", " + \"\"", "unknown"),
+        ] {
+            let dock = format!(
+                "package org.harborline.docks;\nimport java.security.MessageDigest;\n\
+                 class Dock {{ static final String SEAL = \"MD5\";\n\
+                 static class Berth extends Buoys.Inner {{ Object seal() throws Exception {{\n\
+                 return MessageDigest.getInstance(SEAL{after}); }} }} }}"
+            );
+            let buoys = buoys(around);
+            let files = [
+                ("docks/Dock.java", dock.as_str()),
+                ("docks/Buoys.java", &buoys),
+                tides,
+            ];
+            assert_eq!(read(&files), expected, "`{around}`: SEAL{after}");
+        }
+    }
+
+    #[test]
+    fn a_constant_joined_from_too_many_parts_is_not_read() {
+        for (more, expected) in [(MAX_PARTS - 1, "MD5"), (MAX_PARTS, "unknown")] {
+            let tides = format!(
+                "package org.harborline.docks;\n\
+                 class Tides {{ static final String SEAL = \"MD5\"{}; }}",
+                " + \"\"".repeat(more)
+            );
+            assert_eq!(
+                dock_reads("", "", "", "Tides.SEAL", &[("docks/Tides.java", &tides)]),
+                expected,
+                "{more}"
+            );
+        }
+        // Few parts, and more text than is read.
+        for (count, expected) in [(MAX_NAME_BYTES - 3, "MD5"), (MAX_NAME_BYTES, "unknown")] {
+            let tides = format!(
+                "package org.harborline.docks;\nclass Tides {{\n\
+                 static final String SEAL = \"{}\" + \"MD5\"; }}",
+                " ".repeat(count)
+            );
+            assert_eq!(
+                dock_reads("", "", "", "Tides.SEAL", &[("docks/Tides.java", &tides)]),
+                expected,
+                "{count}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_limit_passed_with_the_new_texts_leaves_out_only_those() {
+        // Eight names that calls in the file pass, and one more by `last`.
+        let dock = |last: &str| {
+            let names = [
+                "MD2", "MD5", "SHA-1", "SHA-224", "SHA-256", "SHA-384", "SHA-512", "SM3",
+            ];
+            let calls = names.map(|name| format!("make(\"{name}\");")).join("\n");
+            format!(
+                "package org.harborline.docks;\nimport java.security.MessageDigest;\n\
+                 class Dock {{\n\
+                 void make(String name) throws Exception {{ MessageDigest.getInstance(name); }}\n\
+                 void all() throws Exception {{ {calls} {last} }} }}"
+            )
+        };
+        let tides = (
+            "docks/Tides.java",
+            r#"package org.harborline.docks;
+            class Tides {
+                static String OPEN = "SHA3-256";
+                static final String FIXED = OPEN;
+                static final String JOINED = "SHA3-" + "256";
+                static final String NAMED = JOINED;
+            }"#,
+        );
+        let plain = read(&[("docks/Dock.java", &dock("")), tides]);
+        assert_eq!(plain.matches('?').count(), 8, "{plain}");
+        for name in ["OPEN", "FIXED", "JOINED", "NAMED"] {
+            let dock = dock(&format!("make(Tides.{name});"));
+            assert_eq!(read(&[("docks/Dock.java", &dock), tides]), plain, "{name}");
+        }
+    }
+
+    #[test]
+    fn steps_that_run_out_on_new_texts_cost_no_other_call_its_name() {
+        // `BIG` takes its text from `count` constants.
+        let tides = |count: usize| {
+            let joined = |name: String, from: &str| {
+                let parts = (0..MAX_PARTS).map(|part| format!("{from}_{part}"));
+                let parts = parts.collect::<Vec<_>>().join(" + ");
+                format!("static final String {name} = {parts};\n")
+            };
+            let all = count / (MAX_PARTS * MAX_PARTS);
+            let mut fields = Vec::new();
+            for top in 0..all {
+                for middle in 0..MAX_PARTS {
+                    let empty =
+                        |last| format!("static final String L{top}_{middle}_{last} = \"\";\n");
+                    fields.extend((0..MAX_PARTS).map(empty));
+                    fields.push(joined(
+                        format!("M{top}_{middle}"),
+                        &format!("L{top}_{middle}"),
+                    ));
+                }
+                fields.push(joined(format!("T{top}"), &format!("M{top}")));
+            }
+            let fields = fields.concat();
+            let tops = (0..all).map(|top| format!("T{top} + ")).collect::<Vec<_>>();
+            format!(
+                "package org.harborline.docks;\nclass Tides {{\n{fields}\
+                 static final String BIG = {}\"SHA-256\";\n\
+                 static final String SEAL = \"MD5\", NAMED = SEAL; }}",
+                tops.concat()
+            )
+        };
+        let dock = r#"package org.harborline.docks;
+            import android.security.keystore.KeyProperties;
+            import java.security.MessageDigest;
+            class Dock { Object seal() throws Exception {
+                MessageDigest.getInstance(Tides.BIG);
+                MessageDigest.getInstance("SHA-" + "1");
+                MessageDigest.getInstance(KeyProperties.DIGEST_SHA384);
+                MessageDigest.getInstance(Tides.SEAL);
+                MessageDigest.getInstance(Tides.NAMED);
+                return MessageDigest.getInstance("" + Tides.LOST);
+            } }"#;
+        let lost = || Ok(b"class B { String LOST; }".to_vec());
+        for (count, new_texts) in [
+            (512, "SHA-256 SHA-1 SHA-384"),
+            (1_536, "unknown unknown unknown"),
+        ] {
+            let files = [
+                ("docks/Dock.java", dock),
+                ("docks/Tides.java", &tides(count)),
+            ];
+            assert_eq!(
+                read(&files),
+                format!("{new_texts} MD5 MD5 unknown"),
+                "{count}"
+            );
+            // What only the first reading looked for is still sought.
+            let sought = scan_first(&files).sought;
+            let found = Analyzer::new()
+                .unwrap()
+                .declarations(Path::new("a/B.java"), &sought, lost);
+            assert!(found.is_some(), "{count}");
+        }
+    }
+
+    #[test]
+    fn a_chain_that_is_too_deep_costs_no_later_call_its_name() {
+        let chained = |depth: usize, after: &str| {
+            let links: Vec<String> = (0..depth)
+                .map(|link| format!("static final String J{link} = J{}{after};\n", link + 1))
+                .collect();
+            format!(
+                "package org.harborline.docks;\nclass Tides {{\n{}\
+                 static final String J{depth} = SEAL, SEAL = NEXT, NEXT = LAST, LAST = \"MD5\"; }}",
+                links.concat()
+            )
+        };
+        let dock = r"package org.harborline.docks;
+            import java.security.MessageDigest;
+            class Dock { Object seal() throws Exception {
+                MessageDigest.getInstance(Tides.J0);
+                MessageDigest.getInstance(Tides.SEAL);
+                return MessageDigest.getInstance(Tides.NEXT);
+            } }";
+        for after in ["", " + \"\""] {
+            for depth in (MAX_NESTED_SEARCHES - 10)..(MAX_NESTED_SEARCHES + 3) {
+                let files = [
+                    ("docks/Dock.java", dock),
+                    ("docks/Tides.java", &chained(depth, after)),
+                ];
+                assert_eq!(read(&files), "unknown MD5 MD5", "{depth}{after}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_part_is_read_through_as_many_names_as_a_name_is() {
+        let chain = [1, 2, 3, 4, 5, 6, 7, 8]
+            .map(|count| format!("static final String N{count} = N{};", count - 1))
+            .join("\n");
+        let tides = format!(
+            "package org.harborline.docks;\nclass Tides {{ static final String N0 = \"MD5\";\n{chain} }}"
+        );
+        for (name, expected) in [("N7", "MD5"), ("N8", "unknown")] {
+            for after in ["", " + \"\""] {
+                let name = format!("Tides.{name}{after}");
+                assert_eq!(
+                    dock_reads("", "", "", &name, &[("docks/Tides.java", &tides)]),
+                    expected,
+                    "{name}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_key_held_in_a_field_that_can_change_is_not_fixed() {
+        // `KEY` can mean the field that the object inherits or the local,
+        // which hold the same text at first.
+        let dock = r#"package org.harborline.docks;
+            import java.security.MessageDigest;
+            import java.util.Map;
+            class Tides { static String KEY = "old"; }
+            class Dock {
+                private static final Map<String, String> NAMES = Map.of("old", "MD5", "new", "SHA-256");
+                Object berth() {
+                    String KEY = "old";
+                    return new Tides() {
+                        Object seal() throws Exception { return MessageDigest.getInstance(NAMES.get(KEY)); }
+                    };
+                }
+            }"#;
+        assert_eq!(read(&[("docks/Dock.java", dock)]), "MD5 SHA-256");
+    }
+
+    #[test]
+    fn a_constant_of_the_file_read_as_a_part_with_another_is_used() {
+        // `SEAL` can be the inherited one or the outer one, which agree.
+        let tides = (
+            "docks/Tides.java",
+            "package org.harborline.docks;\nclass Tides { static final String SEAL = \"SHA-384\"; }",
+        );
+        for after in ["", " + \"\""] {
+            let dock = format!(
+                "package org.harborline.docks;\nimport java.security.MessageDigest;\n\
+                 class Dock {{ static final String SEAL = \"SHA-384\";\n\
+                 static class Berth extends Tides {{ Object seal() throws Exception {{\n\
+                 return MessageDigest.getInstance(SEAL{after}); }} }} }}"
+            );
+            let scan = scan_first(&[("docks/Dock.java", &dock), tides]);
+            assert_eq!(scan.findings.len(), 1, "{after}: {:?}", scan.findings);
+        }
+    }
+
+    #[test]
+    fn a_curve_is_not_read_from_a_field_that_can_change() {
+        let dock = r#"package org.harborline.docks;
+            import java.security.*;
+            import java.security.spec.ECGenParameterSpec;
+            class Dock { void keys() throws Exception {
+                KeyPairGenerator keys = KeyPairGenerator.getInstance("EC");
+                keys.initialize(new ECGenParameterSpec(Tides.CURVE));
+            } }"#;
+        for (modifiers, is_read) in [("static", false), ("static final", true)] {
+            let tides = format!(
+                "package org.harborline.docks;\n\
+                 class Tides {{ {modifiers} String CURVE = \"secp256r1\"; }}"
+            );
+            let scan = scan_first(&[("docks/Dock.java", dock), ("docks/Tides.java", &tides)]);
+            let has_curve = |finding: &shorline_core::Finding| finding.parameters.curve.is_some();
+            assert_eq!(
+                scan.findings.iter().any(has_curve),
+                is_read,
+                "{modifiers}: {:?}",
+                scan.findings
+            );
+        }
+    }
+
+    /// Android's class whose constants are known: `~` in the tests below.
+    const KEYS: &str = "android.security.keystore.KeyProperties";
+
+    #[test]
+    fn a_constant_of_a_library_is_read_where_the_code_names_its_class() {
+        for (imports, name, expected) in [
+            ("import ~;", "KeyProperties.DIGEST_MD5", "MD5"),
+            (
+                "import android.security.keystore.*;",
+                "KeyProperties.DIGEST_MD5",
+                "MD5",
+            ),
+            ("", "~.DIGEST_SHA256", "SHA-256"),
+            ("import static ~.DIGEST_MD5;", "DIGEST_MD5", "MD5"),
+            ("import static ~.*;", "DIGEST_MD5", "MD5"),
+            (
+                "import ~;",
+                r#""" + KeyProperties.DIGEST_SHA384"#,
+                "SHA-384",
+            ),
+            // Another class of the name, or one that is not named.
+            ("", "KeyProperties.DIGEST_MD5", "unknown"),
+            (
+                "import org.harborline.lost.KeyProperties;",
+                "KeyProperties.DIGEST_MD5",
+                "unknown",
+            ),
+            (
+                "import org.harborline.lost.*;",
+                "KeyProperties.DIGEST_MD5",
+                "unknown",
+            ),
+            ("import ~;", "DIGEST_MD5", "unknown"),
+            // One that the table does not have.
+            ("import ~;", "KeyProperties.DIGEST_LOST", "unknown"),
+        ] {
+            let full = |text: &str| text.replace('~', KEYS);
+            assert_eq!(
+                dock_reads(&full(imports), "", "", &full(name), &[]),
+                expected,
+                "{imports} {name}"
+            );
+        }
+
+        // No other file is needed for it.
+        let imports = format!("import {KEYS};");
+        let dock = dock(&imports, "", "", "KeyProperties.DIGEST_MD5");
+        let scan = Analyzer::new()
+            .unwrap()
+            .scan(
+                Path::new("Dock.java"),
+                dock.as_bytes(),
+                &ClassFiles::default(),
+            )
+            .unwrap();
+        assert_eq!(scan.findings[0].variant_name(), "MD5");
+    }
+
+    #[test]
+    fn each_constant_of_a_library_reads_as_the_text_it_holds() {
+        let calls = [
+            ("KeyPairGenerator", "@KEY_ALGORITHM_RSA", "RSA"),
+            ("KeyPairGenerator", "@KEY_ALGORITHM_EC", "EC"),
+            ("KeyPairGenerator", "@KEY_ALGORITHM_XDH", "XDH"),
+            ("KeyGenerator", "@KEY_ALGORITHM_AES", "AES"),
+            ("KeyGenerator", "@KEY_ALGORITHM_3DES", "DESede"),
+            ("KeyGenerator", "@KEY_ALGORITHM_HMAC_SHA1", "HmacSHA1"),
+            ("KeyGenerator", "@KEY_ALGORITHM_HMAC_SHA224", "HmacSHA224"),
+            ("KeyGenerator", "@KEY_ALGORITHM_HMAC_SHA256", "HmacSHA256"),
+            ("KeyGenerator", "@KEY_ALGORITHM_HMAC_SHA384", "HmacSHA384"),
+            ("KeyGenerator", "@KEY_ALGORITHM_HMAC_SHA512", "HmacSHA512"),
+            (
+                "Cipher",
+                r#"@KEY_ALGORITHM_AES + "/" + @BLOCK_MODE_CBC + "/" + @ENCRYPTION_PADDING_PKCS7"#,
+                "AES/CBC/PKCS7Padding",
+            ),
+            (
+                "Cipher",
+                r#""AES/" + @BLOCK_MODE_ECB + "/" + @ENCRYPTION_PADDING_NONE"#,
+                "AES/ECB/NoPadding",
+            ),
+            (
+                "Cipher",
+                r#""AES/" + @BLOCK_MODE_CTR + "/NoPadding""#,
+                "AES/CTR/NoPadding",
+            ),
+            (
+                "Cipher",
+                r#""AES/" + @BLOCK_MODE_GCM + "/NoPadding""#,
+                "AES/GCM/NoPadding",
+            ),
+            (
+                "Cipher",
+                r#""RSA/ECB/" + @ENCRYPTION_PADDING_RSA_PKCS1"#,
+                "RSA/ECB/PKCS1Padding",
+            ),
+            (
+                "Cipher",
+                r#""RSA/ECB/" + @ENCRYPTION_PADDING_RSA_OAEP"#,
+                "RSA/ECB/OAEPPadding",
+            ),
+            ("Signature", r#"@DIGEST_NONE + "withRSA""#, "NONEwithRSA"),
+            (
+                "Signature",
+                r#""SHA256withRSA/" + @SIGNATURE_PADDING_RSA_PSS"#,
+                "SHA256withRSA/PSS",
+            ),
+            (
+                "Signature",
+                r#""SHA256withRSA/" + @SIGNATURE_PADDING_RSA_PKCS1"#,
+                "SHA256withRSA/PKCS1",
+            ),
+            ("MessageDigest", "@DIGEST_MD5", "MD5"),
+            ("MessageDigest", "@DIGEST_SHA1", "SHA-1"),
+            ("MessageDigest", "@DIGEST_SHA224", "SHA-224"),
+            ("MessageDigest", "@DIGEST_SHA256", "SHA-256"),
+            ("MessageDigest", "@DIGEST_SHA384", "SHA-384"),
+            ("MessageDigest", "@DIGEST_SHA512", "SHA-512"),
+        ];
+        let meaning = |class: &str, name: &str| {
+            let dock = format!(
+                "import java.security.*;\nimport javax.crypto.*;\nimport {KEYS};\n\
+                 class Dock {{ Object seal() throws Exception {{\n\
+                 return {class}.getInstance({name}); }} }}"
+            );
+            let mut findings = scan_first(&[("Dock.java", &dock)]).findings;
+            assert_eq!(findings.len(), 1, "{class} {name}: {findings:?}");
+            let finding = findings.remove(0);
+            (finding.algorithm, finding.parameters, finding.confidence)
+        };
+        for (class, name, text) in calls {
+            let read = meaning(class, &name.replace('@', "KeyProperties."));
+            assert!(read.0.is_some(), "{class} {name}");
+            assert_eq!(read, meaning(class, &format!("\"{text}\"")), "{name}");
+        }
+
+        // None is left out.
+        let constants = crate::CONSTANTS
+            .lines()
+            .filter_map(|line| line.split_once(" = "))
+            .map(|(name, _)| name)
+            .filter(|name| *name != "name");
+        let mut count = 0;
+        for constant in constants {
+            count += 1;
+            let is_read = calls.iter().any(|(_, name, _)| {
+                name.split_whitespace()
+                    .any(|part| part.strip_prefix('@') == Some(constant))
+            });
+            assert!(is_read, "no call here reads `{constant}`");
+        }
+        assert!(count > 0, "the table has no constants");
+    }
+
+    #[test]
+    fn a_class_of_the_tree_goes_before_that_of_a_library() {
+        let digest = r#"public static final String DIGEST_MD5 = "SHA-1";"#;
+        let whole = "import android.security.keystore.*;";
+        let single = "import ~;";
+        let of_class = "import static ~.*;";
+        let name = "KeyProperties.DIGEST_MD5";
+        let (keystore, docks) = ("android.security.keystore", "org.harborline.docks");
+        for (imports, header, members, name, package, member, expected) in [
+            // A copy of the class itself.
+            (single, "", "", name, keystore, digest, "SHA-1"),
+            (single, "", "", name, keystore, "", "unknown"),
+            // Which of two the name means is not decided, nor is the other read
+            // for a constant that the table does not have.
+            (single, "", "", name, docks, digest, "unknown"),
+            (
+                single,
+                "",
+                "",
+                "KeyProperties.DIGEST_LOST",
+                docks,
+                r#"public static final String DIGEST_LOST = "SHA-1";"#,
+                "unknown",
+            ),
+            // A class of the file's own package hides what an import of a
+            // whole package brings in.
+            (whole, "", "", name, docks, digest, "SHA-1"),
+            (whole, "", "", name, docks, "", "unknown"),
+            // So does a class of the file.
+            (
+                whole,
+                "",
+                r#"static class KeyProperties { static final String DIGEST_MD5 = "SHA-512"; }"#,
+                name,
+                "org.harborline.marks",
+                digest,
+                "SHA-512",
+            ),
+            // An inherited field and one of the file hide an imported one.
+            (
+                of_class,
+                "extends KeyProperties",
+                "",
+                "DIGEST_MD5",
+                docks,
+                digest,
+                "SHA-1",
+            ),
+            (
+                of_class,
+                "",
+                r#"static final String DIGEST_MD5 = "SHA-512";"#,
+                "DIGEST_MD5",
+                docks,
+                digest,
+                "SHA-512",
+            ),
+        ] {
+            let file = format!("package {package};\npublic class KeyProperties {{ {member} }}");
+            let imports = imports.replace('~', KEYS);
+            assert_eq!(
+                dock_reads(
+                    &imports,
+                    header,
+                    members,
+                    name,
+                    &[("KeyProperties.java", &file)]
+                ),
+                expected,
+                "{imports} class Dock {header} {{ {members} }}: {name}, {package} {{ {member} }}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_class_of_a_library_is_still_outside_the_tree() {
+        // Not all that a class inherits from it is known.
+        let imports = format!("import {KEYS};");
+        let header = "extends KeyProperties";
+        assert_eq!(
+            dock_reads(&imports, header, "", "DIGEST_MD5", &[]),
+            "unknown"
+        );
+        let members = "String pick(String name) { return name; }";
+        let pick = r#"pick("MD5")"#;
+        assert_eq!(
+            dock_reads(&imports, header, members, pick, &[]),
+            dock_reads("", "extends Gone", members, pick, &[]),
+        );
+    }
+
+    #[test]
+    fn a_class_of_a_library_reads_a_table_as_one_that_is_not_known_does() {
+        let members = r#"private static final java.util.Map<String, String> NAMES =
+            java.util.Map.of("old", "MD5", "new", "SHA-256");"#;
+        for key in [
+            "KeyProperties.pick()",
+            "KeyProperties.LOST",
+            "KeyProperties.LOST.trim()",
+        ] {
+            let name = format!("NAMES.get({key})");
+            let read_with = |imports: &str| dock_reads(imports, "", members, &name, &[]);
+            assert_eq!(
+                read_with(&format!("import {KEYS};")),
+                read_with("import org.harborline.lost.KeyProperties;"),
+                "{key}"
+            );
+        }
     }
 
     #[test]
@@ -2603,15 +3526,13 @@ pub(crate) mod tests {
     #[test]
     fn a_file_left_out_is_parsed_only_when_it_may_declare_what_is_sought() {
         let analyzer = Analyzer::new().unwrap();
-        let dock = dock("import org.harborline.marks.Marks;", "", "", "Marks.SEAL");
-        let sought = analyzer
-            .scan(
-                Path::new("docks/Dock.java"),
-                dock.as_bytes(),
-                &ClassFiles::default(),
-            )
-            .unwrap()
-            .sought;
+        let sought_for = |name: &str| {
+            let dock = dock("import org.harborline.marks.Marks;", "", "", name);
+            let path = Path::new("docks/Dock.java");
+            let scan = analyzer.scan(path, dock.as_bytes(), &ClassFiles::default());
+            scan.unwrap().sought
+        };
+        let sought = sought_for("Marks.SEAL");
         let is_read = |path: &str, source: &str, sought: &Sought| {
             analyzer
                 .declarations(Path::new(path), sought, || Ok(source.as_bytes().to_vec()))
@@ -2619,7 +3540,11 @@ pub(crate) mod tests {
         };
 
         assert!(is_read("marks/Marks.java", "class Marks { }", &sought));
-        assert!(is_read("a/B.java", "class B { String SEAL; }", &sought));
+        for name in ["Marks.SEAL", "\"\" + Marks.SEAL"] {
+            let sought = sought_for(name);
+            let source = "class B { String SEAL; }";
+            assert!(is_read("a/B.java", source, &sought), "{name}");
+        }
         assert!(!is_read("a/B.java", "class B { String SEALED; }", &sought));
         assert!(!is_read(
             "a/B.java",
@@ -2742,7 +3667,8 @@ pub(crate) mod tests {
             .collect();
         let mut index = DeclarationIndex::default();
         index.add(declared.iter().cloned());
-        let mut search = Search::new(&declared[0], &index, 0);
+        let libraries = DeclarationIndex::default();
+        let mut search = Search::new(&declared[0], &index, &libraries, 0, Sources::All);
         search.most_steps = most;
         let place = files[0].find("getInstance(").unwrap();
         let answer = ask(&search, place);
@@ -2903,9 +3829,59 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_reading_without_the_new_texts_spends_no_steps_on_libraries() {
+        let analyzer = Analyzer::new().unwrap();
+        let source = "import android.security.keystore.*; class Dock { }";
+        let path = Path::new("docks/Dock.java");
+        let scan = analyzer.scan(path, source.as_bytes(), &ClassFiles::default());
+        let (own, index) = (scan.unwrap().declarations, DeclarationIndex::default());
+        let constants = crate::constants::parse(crate::CONSTANTS).unwrap();
+        let taken = |libraries: &DeclarationIndex, sources: Sources| {
+            let search = Search::new(&own, &index, libraries, source.len(), sources);
+            let place = source.find("Dock").unwrap();
+            let types = ["KeyProperties".to_owned()];
+            let answer = search.field_of(&types, "DIGEST_MD5", place, None);
+            let steps = search.state.borrow().steps;
+            (matches!(answer, Answer::Sure(_)), steps)
+        };
+        let none = DeclarationIndex::default();
+        let (is_read, steps) = taken(&none, Sources::Plain);
+        assert!(!is_read);
+        assert_eq!(taken(&constants, Sources::Plain), (false, steps));
+        let (is_read, more) = taken(&constants, Sources::All);
+        assert!(is_read && more > steps, "{more} of {steps}");
+    }
+
+    #[test]
+    fn a_chain_that_is_too_deep_is_gone_through_once() {
+        let steps = |calls: usize| {
+            let links: String = (0..200)
+                .map(|link| format!("static final String J{link} = J{};\n", link + 1))
+                .collect::<Vec<_>>()
+                .concat();
+            let tides =
+                format!("{PACKAGE}class Tides {{ {links} static final String J200 = \"\"; }}");
+            let files = [caller("", "", "", ""), tides];
+            let (_, steps) = asked(&files, usize::MAX, |search, place| {
+                let types = ["Tides".to_owned()];
+                for call in 0..calls {
+                    search.field_of(&types, &format!("J{call}"), place, None);
+                }
+                search.field_of(&types, "J0", place, None)
+            });
+            steps
+        };
+        // Each call after the first finds what that one read, in the two steps
+        // it takes to get to the constant.
+        assert_eq!(steps(40) - steps(1), 2 * 39);
+    }
+
+    #[test]
     fn a_file_may_take_steps_in_proportion_to_its_size() {
         let (own, index) = (Declarations::default(), DeclarationIndex::default());
-        let most = |size: usize| Search::new(&own, &index, size).most_steps;
+        let libraries = DeclarationIndex::default();
+        let most =
+            |size: usize| Search::new(&own, &index, &libraries, size, Sources::All).most_steps;
         assert_eq!((most(0), most(5_000)), (1_000, 3_500));
 
         let package = "package org.harborline.docks;\n";

@@ -2,9 +2,10 @@
 //! index of it over a tree of files.
 //!
 //! [`Declarations`] holds a file's types, with what they extend and the
-//! methods others can inherit from them, and its fields, with the text of
-//! each `static final String`. It holds no syntax tree, so those of a whole
-//! tree can be kept. [`DeclarationIndex`] finds a type by its package and
+//! methods others can inherit from them, and its fields, with the text that
+//! each `static String` is declared with, the name of the constant it takes it
+//! from, or the parts it is joined from. It holds no syntax tree, so those of a
+//! whole tree can be kept. [`DeclarationIndex`] finds a type by its package and
 //! name. [`Sought`] is what a scan looked for in other files: it tells which
 //! files to scan again once more is known, and which of the files left out of
 //! a scan are worth reading.
@@ -182,21 +183,37 @@ impl Inheritable {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Field {
     pub(crate) is_private: bool,
+    /// Whether it is not `final`, so that code of any file can give it
+    /// another value than `value`.
+    pub(crate) may_change: bool,
     pub(crate) value: FieldValue,
-    /// The variable it is in the scan of its own file.
-    pub(crate) variable: VariableIndex,
+    /// The variable it is in the scan of its own file; `None` for one of a
+    /// library, which has no file.
+    pub(crate) variable: Option<VariableIndex>,
 }
 
 /// What a field holds, as far as code of another file can rely on it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum FieldValue {
-    /// The text a `static final String` is declared with.
+    /// The text a `static String` is declared with, with the spaces at its
+    /// ends. It can be empty.
     Text(Box<str>),
-    /// The name a `static final String` is declared with, as `SHA1` or
+    /// The name a `static String` is declared with, as `SHA1` or
     /// `Names.SHA1`, name by name.
     Name(Vec<Box<str>>),
+    /// What a `static String` is joined from with `+`, in order.
+    Joined(Vec<Part>),
     /// Anything else.
     Other,
+}
+
+/// A part of a text that is joined with `+`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Part {
+    /// A literal, with the spaces at its ends.
+    Text(Box<str>),
+    /// The name of a constant, name by name.
+    Name(Vec<Box<str>>),
 }
 
 /// Where the declaration of a type stands.
@@ -283,6 +300,18 @@ impl Declarations {
     pub(crate) fn add_method(&mut self, owner: BodyIndex, method: Inheritable) {
         if let Some(body) = self.bodies.get_mut(owner.0) {
             body.methods.push(method);
+        }
+    }
+
+    /// Drops the values of the fields that can change and that `is_replaced`
+    /// says another value takes the place of as their class is set up.
+    pub(crate) fn drop_replaced(&mut self, is_replaced: impl Fn(&str) -> bool) {
+        for body in &mut self.bodies {
+            for (name, field) in &mut body.fields {
+                if field.may_change && is_replaced(name) {
+                    field.value = FieldValue::Other;
+                }
+            }
         }
     }
 

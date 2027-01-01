@@ -68,6 +68,15 @@ pub enum RuleError {
         /// What is wrong with it.
         reason: String,
     },
+    /// An entry of the table of library constants holds a value that makes no
+    /// sense.
+    #[error("constants of `{class}`: {reason}")]
+    Constants {
+        /// The class at fault.
+        class: String,
+        /// What is wrong with it.
+        reason: String,
+    },
     /// The parser rejected the Java grammar.
     #[error("cannot set up the Java parser")]
     Parser(#[source] Box<dyn Error + Send + Sync + 'static>),
@@ -131,7 +140,7 @@ impl ClassName {
     /// Splits `full` into its parts. By Java's convention a package is in
     /// lower case and a class is not, which tells a class around another
     /// from a package.
-    fn read(full: &str) -> Result<Self, String> {
+    pub(crate) fn read(full: &str) -> Result<Self, String> {
         let Some((within, simple)) = full.rsplit_once('.') else {
             return Err(format!("class `{full}` is not fully qualified"));
         };

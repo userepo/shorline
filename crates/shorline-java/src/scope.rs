@@ -30,9 +30,11 @@ use std::ops::Range;
 
 use tree_sitter::Node;
 
-use crate::analyzer::{MAX_VALUE_NODES, last_type_name, literal_text, scoped_parts, unwrapped};
+use crate::analyzer::{
+    MAX_PARTS, MAX_VALUE_NODES, added, last_type_name, literal_content, scoped_parts, unwrapped,
+};
 use crate::declarations::{
-    Arity, BodyIndex, Declarations, Field, FieldValue, Home, Inheritable, TypeBody,
+    Arity, BodyIndex, Declarations, Field, FieldValue, Home, Inheritable, Part, TypeBody,
 };
 use crate::search::{Answer, Nearest, Search, Sources};
 use again::Repeats;
@@ -456,6 +458,11 @@ pub(crate) struct Names<'tree> {
     /// so every field of such a name that is not `final` may hold a value
     /// not known here.
     assigned_elsewhere: HashSet<String>,
+    /// The names assigned in a `static` block, which runs as its class is set
+    /// up.
+    assigned_in_setup: HashSet<String>,
+    /// Where the `static` block visited last ends.
+    setup_end: usize,
     /// Methods by name and number of parameters; `None` where the file
     /// declares two, or one in a body with no name, such as an anonymous
     /// class's.
@@ -676,7 +683,9 @@ impl<'tree> Names<'tree> {
 
     /// What the file declares for the search over the files of the tree.
     pub(crate) fn take_declarations(&mut self) -> Declarations {
-        std::mem::take(&mut self.declarations)
+        let mut declarations = std::mem::take(&mut self.declarations);
+        declarations.drop_replaced(|name| self.assigned_in_setup.contains(name));
+        declarations
     }
 
     /// Where the name of the type `frame` declares means that type;
@@ -718,6 +727,7 @@ impl<'tree> Names<'tree> {
         self.repeats
             .add(node, frames.last().map(|frame| frame.node.kind()));
         match node.kind() {
+            "static_initializer" => self.setup_end = self.setup_end.max(node.end_byte()),
             "variable_declarator" => self.declarator(node, frames, source),
             "assignment_expression" | "update_expression" => self.change(node, frames, source),
             "method_declaration" => self.method(node, frames, source),
@@ -796,8 +806,9 @@ impl<'tree> Names<'tree> {
                     {
                         let field = Field {
                             is_private: false,
+                            may_change: false,
                             value: FieldValue::Other,
-                            variable: VariableIndex(self.variables.len()),
+                            variable: Some(VariableIndex(self.variables.len())),
                         };
                         self.declarations
                             .add_field(body, &text(name, source), field);
@@ -863,6 +874,12 @@ impl<'tree> Names<'tree> {
     fn change(&mut self, node: Node<'tree>, frames: &[Frame<'tree>], source: &[u8]) {
         match node.kind() {
             "assignment_expression" => {
+                if node.start_byte() < self.setup_end
+                    && let Some(left) = node.child_by_field_name("left").map(unwrapped)
+                {
+                    let name = left.child_by_field_name("field").unwrap_or(left);
+                    self.assigned_in_setup.insert(text(name, source));
+                }
                 let Some((target, written)) = node
                     .child_by_field_name("left")
                     .and_then(|left| self.target(left, source))
@@ -1044,8 +1061,9 @@ impl<'tree> Names<'tree> {
                 if let Some(owner) = parent.body {
                     let field = Field {
                         is_private: facts.is_private,
+                        may_change: facts.assigned != Assigned::Never,
                         value: self.constant_value(facts, initializer, owner, source),
-                        variable: VariableIndex(self.variables.len()),
+                        variable: Some(VariableIndex(self.variables.len())),
                     };
                     self.declarations.add_field(owner, &variable.name, field);
                 }
@@ -1075,7 +1093,9 @@ impl<'tree> Names<'tree> {
 
     /// What a field declared with `initializer` in the type body `owner`
     /// holds, as far as code of another file can rely on it: the text of a
-    /// `static final String`, or the name of another constant.
+    /// `static String`, the name of another constant, or what it is joined
+    /// from. One that is not `final` starts with that, and no other file can
+    /// name one that is `private`.
     fn constant_value(
         &self,
         facts: FieldFacts,
@@ -1084,35 +1104,35 @@ impl<'tree> Names<'tree> {
         source: &[u8],
     ) -> FieldValue {
         let Some(value) = initializer
-            .filter(|_| facts.assigned == Assigned::Never && facts.is_string)
+            .filter(|_| {
+                let is_read = match facts.assigned {
+                    Assigned::Never => true,
+                    Assigned::Anywhere => facts.is_static,
+                    Assigned::SettingUp | Assigned::InFile => false,
+                };
+                is_read && facts.is_string
+            })
             .map(unwrapped)
         else {
             return FieldValue::Other;
         };
+        // A local around the type could be what a name means, and only the
+        // scan of this file sees locals.
+        let names_are_read = self
+            .declarations
+            .body(owner)
+            .is_some_and(|body| body.is_reachable);
         match value.kind() {
-            "string_literal" => literal_text(value, source)
+            "string_literal" => literal_content(value, source)
                 .map_or(FieldValue::Other, |text| FieldValue::Text(text.into())),
-            // A local around the type could be what the name means, and
-            // only the scan of this file sees locals.
-            "identifier" | "field_access"
-                if self
-                    .declarations
-                    .body(owner)
-                    .is_some_and(|body| body.is_reachable) =>
-            {
-                if value.kind() == "identifier" {
-                    return FieldValue::Name(vec![text(value, source).into()]);
-                }
-                path_parts(value, source).map_or(FieldValue::Other, |(types, name)| {
-                    FieldValue::Name(
-                        types
-                            .into_iter()
-                            .chain(std::iter::once(name))
-                            .map(Into::into)
-                            .collect(),
-                    )
-                })
+            "identifier" | "field_access" if names_are_read => {
+                written_name(value, source).map_or(FieldValue::Other, FieldValue::Name)
             }
+            "binary_expression" => parts_of(value, source)
+                .filter(|parts| {
+                    names_are_read || parts.iter().all(|part| matches!(part, Part::Text(_)))
+                })
+                .map_or(FieldValue::Other, FieldValue::Joined),
             _ => FieldValue::Other,
         }
     }
@@ -1285,6 +1305,7 @@ impl<'tree> Names<'tree> {
             assigned: assignment_meanings,
             changes,
             moved_on: OnceCell::new(),
+            assigned_names: OnceCell::new(),
             known: Known::default(),
             made: enums::Known::default(),
             picks: picks::Known::default(),
@@ -1620,6 +1641,8 @@ pub(crate) struct Resolved<'tree> {
     changes: HashMap<VariableIndex, Vec<AssignmentIndex>>,
     /// The variables that the file moves on, looked up when first asked for.
     moved_on: OnceCell<HashSet<VariableIndex>>,
+    /// The names that the file assigns, looked up when first asked for.
+    assigned_names: OnceCell<HashSet<String>>,
     /// What is known of the calls in the file so far.
     known: Known<'tree>,
     /// What is known of its enums so far.
@@ -1894,6 +1917,15 @@ impl<'tree> Resolved<'tree> {
     /// declared.
     pub(crate) fn is_changed(&self, variable: VariableIndex) -> bool {
         self.changes.contains_key(&variable)
+    }
+
+    /// Whether the file assigns anything called `name`, in any class.
+    pub(crate) fn assigns(&self, name: &str, source: &[u8]) -> bool {
+        let assigned = self.assigned_names.get_or_init(|| {
+            let changes = self.names.assignments.iter();
+            changes.map(|change| text(change.target, source)).collect()
+        });
+        assigned.contains(name) || self.names.assigned_elsewhere.contains(name)
     }
 
     /// Every variable the file declares, in the order of the file.
@@ -2318,7 +2350,7 @@ impl<'tree> Resolved<'tree> {
                 let (name, place) = (text(object, source), object.start_byte());
                 match search.own_type(&name, place, self.nearest(object)) {
                     Answer::Sure(body) => {
-                        body == method.members && (is_near || sources == Sources::All)
+                        body == method.members && (is_near || sources != Sources::Near)
                     }
                     Answer::Unsure => false,
                     Answer::Cut => is_near,
@@ -2941,6 +2973,39 @@ pub(crate) fn path_parts(path: Node<'_>, source: &[u8]) -> Option<(Vec<String>, 
     }
     types.reverse();
     Some((types, text(field, source)))
+}
+
+/// The plain name or path of names that `node` is, name by name.
+fn written_name(node: Node<'_>, source: &[u8]) -> Option<Vec<Box<str>>> {
+    if node.kind() == "identifier" {
+        return Some(vec![text(node, source).into()]);
+    }
+    let (types, name) = path_parts(node, source)?;
+    let names = types.into_iter().chain(std::iter::once(name));
+    Some(names.map(Into::into).collect())
+}
+
+/// What `sum` joins with `+`, in order; `None` when a part is neither a plain
+/// literal nor a name, or there are more than [`MAX_PARTS`].
+fn parts_of(sum: Node<'_>, source: &[u8]) -> Option<Vec<Part>> {
+    let mut parts = Vec::new();
+    let mut pending = vec![sum];
+    while let Some(node) = pending.pop() {
+        // Each side of a `+` still to read is at least one part.
+        if parts.len().saturating_add(pending.len()) >= MAX_PARTS {
+            return None;
+        }
+        let node = unwrapped(node);
+        match node.kind() {
+            "string_literal" => parts.push(Part::Text(literal_content(node, source)?.into())),
+            "binary_expression" => {
+                let (left, right) = added(node)?;
+                pending.extend([right, left]);
+            }
+            _ => parts.push(Part::Name(written_name(node, source)?)),
+        }
+    }
+    Some(parts)
 }
 
 fn text(node: Node<'_>, source: &[u8]) -> String {

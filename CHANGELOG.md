@@ -16,6 +16,13 @@ else counts as missing. In the section of the version checked, text after a
 comment, on the line that closes it, fails: put it on a line of its own.
 -->
 
+## Unreleased
+
+- **Constants of Android's `KeyProperties`:** `KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_RSA, "AndroidKeyStore")` was `unknown`. Shorline now knows the values of the class `android.security.keystore.KeyProperties`, and the call is RSA. They count only where the code names that class, by an import or in full.
+- **Names joined with `+`:** `Cipher.getInstance(KEY + "/" + MODE + "/NoPadding")` was `unknown`. Shorline now reads it when every part is a string literal or a name that can hold only one text. A constant of the same file that is a part of such a name, as `KEY = "AES"`, is then no longer listed on its own if the entry for the call shows its algorithm.
+- **Changeable fields of other files:** a call that takes `Hashes.MD5` was `unknown` when another file declares `public static String MD5 = "MD5";`. MD5 is now a default there. It is not plain, since any code can change a field that is not `final`.
+- **Gates and baselines:** a call that was `unknown` can now be an alert, and fail a build with `--fail-on` that passed before. To a baseline from 0.4 it is a new use. Look at what the gate reports, then write the baseline again.
+
 ## 0.4.0
 
 - **Deeply nested code:** a Java file with hundreds of blocks nested in one another, each reading a name, could hold up a scan for many seconds. A file with 400 such blocks is now read in under a second, with the same results.

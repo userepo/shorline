@@ -20,6 +20,7 @@ use shorline_core::{
 };
 use tree_sitter::{Language, Node, ParseOptions, ParseState, Parser, Tree};
 
+use crate::constants;
 use crate::declarations::{BodyIndex, DeclarationIndex, Declarations, Import, ImportKind, Sought};
 use crate::modules::ModuleTable;
 use crate::names::{NameTable, Named, hash_digest, protocol};
@@ -27,10 +28,10 @@ use crate::rules::{
     self, AlgorithmSource, ClassName, FACTORY_METHOD, Position, Rule, RuleError, Target,
 };
 use crate::scope::{
-    Frame, Method, Names, PassedFor, Passing, Resolved, VariableIndex, VariableKind, is_on_this,
-    is_type_declaration, leftmost, path_parts, qualified_name,
+    Frame, Method, Names, PassedFor, Passing, Resolved, Variable, VariableIndex, VariableKind,
+    is_on_this, is_type_declaration, leftmost, path_parts, qualified_name,
 };
-use crate::search::{Answer, Meant, Search, Sources};
+use crate::search::{Answer, Meant, Search, Sources, Steps};
 
 /// The longest matched source text a finding carries, in characters.
 const MAX_SNIPPET_CHARS: usize = 200;
@@ -62,6 +63,13 @@ const MAX_SWITCH_NODES: usize = 512;
 /// A name becomes a component's name in reports. Real names stay well
 /// under this; a longer literal is some other text.
 const MAX_NAME_CHARS: usize = 128;
+
+/// The same in bytes, of which one character takes four at most.
+pub(crate) const MAX_NAME_BYTES: usize = MAX_NAME_CHARS * 4;
+
+/// The most parts of a text joined with `+` that are read. The longest names
+/// are put together from about ten.
+pub(crate) const MAX_PARTS: usize = 16;
 
 /// The rule a name constant is reported under.
 const NAME_CONSTANT_RULE: &str = "java/name-constant";
@@ -216,6 +224,8 @@ pub struct Analyzer {
     rule_names: Vec<RuleNames>,
     names: NameTable,
     modules: ModuleTable,
+    /// The classes of libraries whose constants are known.
+    libraries: DeclarationIndex,
     name_constant: RuleId,
 }
 
@@ -283,6 +293,14 @@ struct Outline<'tree> {
     /// loops go through, and what methods return: where an argument's values
     /// can come from.
     sources: Vec<Node<'tree>>,
+}
+
+/// A name that is joined from parts with `+`.
+#[derive(Debug)]
+struct JoinedName {
+    text: String,
+    /// The constants of the file that a part was read from.
+    constants: Vec<VariableIndex>,
 }
 
 /// An expression still to read for the names one argument can hold.
@@ -395,7 +413,10 @@ struct Through<'tree> {
 #[derive(Debug, Default)]
 struct Values {
     texts: Vec<String>,
+    /// Those that hold one of `texts` whole.
     constants: Vec<VariableIndex>,
+    /// Those of `texts` that are joined from parts.
+    joined: Vec<JoinedName>,
     /// Whether it can also hold a name given where this file does not
     /// show, so that each of `texts` is a default.
     is_open: bool,
@@ -427,8 +448,8 @@ impl Analyzer {
     ///
     /// # Errors
     ///
-    /// Returns [`RuleError`] when the rule, name or module table is
-    /// malformed or the parser rejects the Java grammar. All of them ship
+    /// Returns [`RuleError`] when the rule, name, module or constant table
+    /// is malformed or the parser rejects the Java grammar. All of them ship
     /// inside the crate, so an error here is a defect in Shorline.
     pub fn new() -> Result<Self, RuleError> {
         Self::with_tables(crate::RULES, crate::NAMES)
@@ -438,6 +459,7 @@ impl Analyzer {
         let rules = rules::parse(rules)?;
         let names = NameTable::parse(names)?;
         let modules = ModuleTable::parse(crate::MODULES)?;
+        let libraries = constants::parse(crate::CONSTANTS)?;
         let mut rule_names = Vec::with_capacity(rules.len());
         for rule in &rules {
             let meaning = |name: &str| {
@@ -539,6 +561,7 @@ impl Analyzer {
             rule_names,
             names,
             modules,
+            libraries,
             name_constant: RuleId::new(NAME_CONSTANT_RULE),
         })
     }
@@ -635,7 +658,7 @@ impl Analyzer {
     /// `class_files` has in the file's own package and directory.
     ///
     /// A constant of another file is not read: [`Analyzer::rescan`] does
-    /// that.
+    /// that. One of a library is, when Shorline knows its value.
     ///
     /// # Errors
     ///
@@ -702,13 +725,35 @@ impl Analyzer {
     ) -> Result<Scan, ScanError> {
         let tree = self.tree(source)?;
         let root = tree.root_node();
+        let read = |sources| self.read(root, path, source, class_files, index, sources);
+        let (scan, steps) = read(Sources::All);
+        if steps == Steps::Enough {
+            return Ok(scan);
+        }
+        // All the searches for a file share their steps. What reading more
+        // texts took could be missing for a name that is read without them.
+        let (mut plain, _) = read(Sources::Plain);
+        plain.sought.merge(&scan.sought);
+        Ok(plain)
+    }
 
+    /// Scans the file with the syntax tree under `root`, with the texts that
+    /// `sources` has, and tells whether its searches had enough steps.
+    fn read(
+        &self,
+        root: Node<'_>,
+        path: &Path,
+        source: &[u8],
+        class_files: &ClassFiles,
+        index: &DeclarationIndex,
+        sources: Sources,
+    ) -> (Scan, Steps) {
         let Outline {
             candidates,
             initializations,
             declared,
             mut names,
-            sources,
+            sources: value_sources,
         } = self.outline(root, source);
         let mut imports = Imports::read(root, source, &self.modules);
         let mut declarations = names.take_declarations();
@@ -733,11 +778,11 @@ impl Analyzer {
             .filter_map(|candidate| self.matching(*candidate, &meanings, source))
             .collect();
 
-        let mut uses = self.uses(&matches, &initializations, sources, source);
+        let mut uses = self.uses(&matches, &initializations, value_sources, source);
         uses.extend(link_calls(&mut names, &matches, source));
         let resolved = names.resolve(&uses, source);
 
-        let search = Search::new(&declarations, index, source.len());
+        let search = Search::new(&declarations, index, &self.libraries, source.len(), sources);
         let file = File {
             analyzer: self,
             path,
@@ -803,13 +848,15 @@ impl Analyzer {
         // that start at one place keep their order.
         findings.sort_by_key(|(start, _)| *start);
 
+        let steps = search.steps();
         let sought = search.into_sought();
-        Ok(Scan {
+        let scan = Scan {
             findings: findings.into_iter().map(|(_, finding)| finding).collect(),
             syntax_errors: root.has_error(),
             declarations,
             sought,
-        })
+        };
+        (scan, steps)
     }
 
     /// The syntax tree of a Java file.
@@ -1230,7 +1277,18 @@ impl<'tree> File<'_, 'tree> {
         // A key is not the use of the algorithm, so a constant only a key
         // reads is still listed.
         if rule.kind != FindingKind::KeyMaterial {
-            used_constants.extend(values.constants);
+            self.note_used(&values, used_constants, |name, part| {
+                match &rule.algorithm {
+                    AlgorithmSource::Argument { names, .. } => {
+                        self.analyzer.names.resolve(*names, name).shows(part)
+                    }
+                    // A protocol shows no algorithm, and the others take no name.
+                    AlgorithmSource::Protocol(_)
+                    | AlgorithmSource::Fixed(_)
+                    | AlgorithmSource::Unrated(_)
+                    | AlgorithmSource::Engine => false,
+                }
+            });
         }
         // A name other code can replace is the default.
         let confidence = if values.is_open {
@@ -1239,6 +1297,29 @@ impl<'tree> File<'_, 'tree> {
             Confidence::High
         };
         (values.texts, confidence)
+    }
+
+    /// Puts the constants that `values` was read from into `used_constants`.
+    ///
+    /// One that is a part of a joined name goes there only when `shows` says
+    /// that the finding for that name shows what the constant names. It is
+    /// otherwise all that shows it, and has to stay listed on its own.
+    fn note_used(
+        &self,
+        values: &Values,
+        used_constants: &mut HashSet<VariableIndex>,
+        shows: impl Fn(&str, &Named) -> bool,
+    ) {
+        used_constants.extend(&values.constants);
+        for joined in &values.joined {
+            let is_shown = |constant: &&VariableIndex| {
+                self.resolved
+                    .declared(**constant)
+                    .and_then(|variable| self.named_by(variable))
+                    .is_some_and(|(_, part)| shows(&joined.text, &part))
+            };
+            used_constants.extend(joined.constants.iter().filter(is_shown));
+        }
     }
 
     /// Adds to `parameters` what the rule and the code's arguments fix: a
@@ -1252,7 +1333,7 @@ impl<'tree> File<'_, 'tree> {
     ) {
         if let Some(index) = rule.curve_argument
             && parameters.curve.is_none()
-            && let Some(written) = self.text_argument(arguments, index, used_constants)
+            && let Some(written) = self.curve_argument(arguments, index, used_constants)
         {
             parameters.curve = Some(self.analyzer.names.curve(&written));
         }
@@ -1654,10 +1735,11 @@ impl<'tree> File<'_, 'tree> {
 
     /// Each constant whose value is an algorithm's name and that no
     /// matched call read, as a finding. One that only a key reads is such
-    /// a constant: the call that uses the algorithm may be elsewhere.
+    /// a constant: the call that uses the algorithm may be elsewhere. So is
+    /// one that a call reads as a part of a joined name, where the finding for
+    /// the call does not show that algorithm.
     ///
-    /// A name that also means other things, such as `EC` for a key type,
-    /// is left out, as is a constant of a type with no name.
+    /// A constant of a type with no name is left out.
     fn name_constants(&self, used: &HashSet<VariableIndex>) -> Vec<(usize, Finding)> {
         let analyzer = self.analyzer;
         let mut findings = Vec::new();
@@ -1668,18 +1750,9 @@ impl<'tree> File<'_, 'tree> {
             {
                 continue;
             }
-            let Some(value) = variable.initializer else {
+            let Some((value, named)) = self.named_by(variable) else {
                 continue;
             };
-            let Some(written) = literal_text(value, self.source) else {
-                continue;
-            };
-            let named = analyzer.names.resolve_any(&written);
-            if matches!(named.algorithm, Algorithm::Other(_))
-                || analyzer.names.is_ambiguous(&written)
-            {
-                continue;
-            }
             let (Some(symbol), Some(declaration)) =
                 (self.resolved.field_symbol(index), variable.declaration)
             else {
@@ -1708,6 +1781,19 @@ impl<'tree> File<'_, 'tree> {
         findings
     }
 
+    /// What the text that `variable` is declared with names, and that text.
+    /// `None` when it names no algorithm known here, or also means other
+    /// things, such as `EC` for a key type.
+    fn named_by(&self, variable: &Variable<'tree>) -> Option<(Node<'tree>, Named)> {
+        let table = &self.analyzer.names;
+        let value = variable.initializer?;
+        let written = literal_text(value, self.source)?;
+        let named = table.resolve_any(&written);
+        let is_named =
+            !matches!(named.algorithm, Algorithm::Other(_)) && !table.is_ambiguous(&written);
+        is_named.then_some((value, named))
+    }
+
     fn location(&self, node: Node<'_>) -> Location {
         let line = u32::try_from(node.start_position().row)
             .ok()
@@ -1719,38 +1805,43 @@ impl<'tree> File<'_, 'tree> {
         }
     }
 
-    /// The text the argument at `index` fixes, when [`Self::values`]
-    /// reads exactly one and it is not a default.
-    fn text_argument(
+    /// The name of a curve that the argument at `index` fixes, when
+    /// [`Self::values`] reads exactly one and it is not a default.
+    fn curve_argument(
         &self,
         arguments: Node<'_>,
         index: usize,
         used_constants: &mut HashSet<VariableIndex>,
     ) -> Option<String> {
-        let Values {
-            mut texts,
-            constants,
-            is_open,
-        } = self.values(argument(arguments, index)?)?;
-        if texts.len() != 1 || is_open {
+        let mut values = self.values(argument(arguments, index)?)?;
+        if values.texts.len() != 1 || values.is_open {
             return None;
         }
-        used_constants.extend(constants);
-        texts.pop()
+        self.note_used(&values, used_constants, |name, part| {
+            part.parameters.curve == Some(self.analyzer.names.curve(name))
+        });
+        values.texts.pop()
     }
 
     /// Every name `given` can hold, where the files of the tree show them.
     ///
     /// Other files, and the calls that pass a parameter its value, add names
     /// and never take one away: a read that passes a limit with what they
-    /// give is done again without it. One that passes it with the constants
-    /// of an enum read one by one is first done again with them together.
+    /// give is done again without it. What [`Sources::Plain`] lacks is left out
+    /// first. One that passes the limit with the constants of an enum read one
+    /// by one is then done again with them together.
     fn values(&self, given: Node<'_>) -> Option<Values> {
-        self.values_from(given, Sources::All, Constants::OneByOne)
+        let beyond = |constants| {
+            [Sources::All, Sources::Plain]
+                .into_iter()
+                .filter(|sources| *sources == Sources::Plain || self.search.reads_all())
+                .find_map(|sources| self.values_from(given, sources, constants))
+        };
+        beyond(Constants::OneByOne)
             .or_else(|| {
                 self.resolved
                     .has_enums()
-                    .then(|| self.values_from(given, Sources::All, Constants::Together))
+                    .then(|| beyond(Constants::Together))
                     .flatten()
             })
             .or_else(|| self.values_from(given, Sources::Near, Constants::Together))
@@ -1761,7 +1852,8 @@ impl<'tree> File<'_, 'tree> {
     /// A name is a string literal, or what a name of this file holds: a
     /// constant, a local, a parameter or a field, with each value it can
     /// have where it is read (see `Resolved::values`). It can also be the
-    /// text of a constant that another file declares. Either branch of a
+    /// text of a constant that another file or a library declares, or be joined
+    /// from parts with `+` (see [`Self::joined`]). Either branch of a
     /// `?:` can be taken. A call to a method of this file gives what each
     /// of its `return`s gives, when the call is sure to run that method;
     /// what another method returns there is not followed. `null` gives no
@@ -1806,7 +1898,7 @@ impl<'tree> File<'_, 'tree> {
             }
             let node = unwrapped(reading.node);
             let calls = reading.calls;
-            if sources == Sources::All
+            if sources != Sources::Near
                 && let Some(through) = self
                     .through_enum(node, reading, constants)
                     .or_else(|| self.through_table(node, reading))
@@ -1834,16 +1926,21 @@ impl<'tree> File<'_, 'tree> {
                     // one value: a value not shown here.
                     None => None,
                     Some(Meant::Text {
+                        is_plain: false, ..
+                    }) if sources == Sources::Plain => None,
+                    Some(Meant::Text {
                         text,
                         hops: more,
+                        may_change,
                         own,
                         ..
                     }) => {
                         if reading.hops.saturating_add(more) >= MAX_VALUE_HOPS {
                             return None;
                         }
+                        values.is_open |= may_change;
                         values.constants.extend(own);
-                        values.add(text.to_string())?;
+                        values.add(text.trim().to_owned())?;
                         continue;
                     }
                     // Read here before, as a field that keeps its own value
@@ -1864,23 +1961,18 @@ impl<'tree> File<'_, 'tree> {
                         }
                     }
                 },
-                "method_invocation" if calls == Calls::Follow => self
-                    .resolved
-                    .own_method(node, self.source, self.search, sources)
-                    .map(|method| {
-                        let inside = match method.body_id() {
-                            Some(body) if sources == Sources::All => {
-                                Calls::Inside { call: node, body }
-                            }
-                            _ => Calls::Stop,
-                        };
-                        let returned = |node| Pending {
-                            node,
-                            calls: inside,
-                            ..reading
-                        };
-                        method.returns().into_iter().map(returned).collect()
-                    }),
+                "method_invocation" if calls == Calls::Follow => {
+                    self.returned_by(Pending { node, ..reading }, sources)
+                }
+                "binary_expression" if sources == Sources::All => {
+                    let Some(joined) = self.joined(node, reading.hops) else {
+                        values.is_open = true;
+                        continue;
+                    };
+                    values.add(joined.text.clone())?;
+                    values.joined.push(joined);
+                    continue;
+                }
                 _ => None,
             };
             let Some(next) = next else {
@@ -1894,6 +1986,97 @@ impl<'tree> File<'_, 'tree> {
             pending.extend(next.into_iter().rev().map(|next| Pending { hops, ..next }));
         }
         (!values.texts.is_empty()).then_some(values)
+    }
+
+    /// What the method of this file that the call `read` is sure to run
+    /// returns, one value for each `return`.
+    fn returned_by<'name>(
+        &self,
+        read: Pending<'name>,
+        sources: Sources,
+    ) -> Option<Vec<Pending<'name>>>
+    where
+        'tree: 'name,
+    {
+        let call = read.node;
+        let method = self
+            .resolved
+            .own_method(call, self.source, self.search, sources)?;
+        let calls = match method.body_id() {
+            Some(body) if sources != Sources::Near => Calls::Inside { call, body },
+            _ => Calls::Stop,
+        };
+        let returned = |node| Pending {
+            node,
+            calls,
+            ..read
+        };
+        Some(method.returns().into_iter().map(returned).collect())
+    }
+
+    /// The name that `sum` joins from parts with `+`, as in `KEY + "/GCM/" +
+    /// PADDING`, when each part is sure to be one text: a literal, a constant,
+    /// or another name of this file that can hold only one value there.
+    ///
+    /// `hops` are the names followed to get to it. `None` for a part with a
+    /// value that other code can set, as a parameter has, or several.
+    fn joined(&self, sum: Node<'_>, hops: usize) -> Option<JoinedName> {
+        let mut text = String::new();
+        let mut constants = Vec::new();
+        let mut pending = vec![(sum, hops)];
+        let mut looked = 0_usize;
+        while let Some((node, hops)) = pending.pop() {
+            looked = looked.saturating_add(1);
+            if looked > MAX_VALUE_NODES || hops > MAX_VALUE_HOPS || text.len() > MAX_NAME_BYTES {
+                return None;
+            }
+            let node = unwrapped(node);
+            match node.kind() {
+                "string_literal" => text.push_str(&literal_content(node, self.source)?),
+                // Pushed last to first, so the parts come in their order.
+                "binary_expression" => {
+                    let (left, right) = added(node)?;
+                    pending.extend([(right, hops), (left, hops)]);
+                }
+                _ => match self.part_meant(node)? {
+                    Meant::Text {
+                        may_change: true, ..
+                    }
+                    | Meant::Text {
+                        is_exact: false, ..
+                    } => return None,
+                    Meant::Text {
+                        text: part,
+                        hops: more,
+                        own,
+                        ..
+                    } => {
+                        if hops.saturating_add(more) >= MAX_VALUE_HOPS {
+                            return None;
+                        }
+                        constants.extend(own);
+                        text.push_str(&part);
+                    }
+                    Meant::Variable(variable) => {
+                        let reading = self.resolved.values(variable, node)?;
+                        let [value] = reading.values.as_slice() else {
+                            return None;
+                        };
+                        if reading.is_open {
+                            return None;
+                        }
+                        if self.resolved.declared(variable)?.kind == VariableKind::Constant {
+                            constants.push(variable);
+                        }
+                        pending.push((*value, hops.saturating_add(1)));
+                    }
+                },
+            }
+        }
+        name_in(&text).map(|name| JoinedName {
+            text: name.to_owned(),
+            constants,
+        })
     }
 
     /// The values that `variable` can hold where `used` reads it, and whether
@@ -2454,7 +2637,10 @@ impl<'tree> File<'_, 'tree> {
                 },
                 ("identifier" | "field_access", _) => {
                     let own = || self.own_field(node).map(Meant::Variable);
-                    let variable = match self.meant(node).or_else(own) {
+                    // A field of another file that can change holds what the
+                    // code does not show.
+                    let fixed = self.meant(node).filter(|meant| !meant.may_change());
+                    let variable = match fixed.or_else(own) {
                         Some(Meant::Variable(variable)) => variable,
                         _ if wanted == Wanted::List => return true,
                         None if wanted == Wanted::Object && !self.is_far_field(node) => {
@@ -2801,8 +2987,25 @@ impl<'tree> File<'_, 'tree> {
         }
     }
 
-    /// What a plain name or a path such as `Crypto.NAME` is read as.
+    /// What a plain name or a path such as `Crypto.NAME` is read as. `None` for
+    /// a text that cannot be a name, such as an empty one.
     fn meant(&self, given: Node<'_>) -> Option<Meant> {
+        self.meant_or_blank(given).filter(|meant| match meant {
+            Meant::Text { text, .. } => name_in(text).is_some(),
+            Meant::Variable(_) => true,
+        })
+    }
+
+    /// The same for a part of a name, which can be any text.
+    fn part_meant(&self, given: Node<'_>) -> Option<Meant> {
+        let meant = self.meant_or_blank(given);
+        if meant.is_none() {
+            self.seek(given);
+        }
+        meant
+    }
+
+    fn meant_or_blank(&self, given: Node<'_>) -> Option<Meant> {
         let near = self.nearest_named(given);
         let answer = match given.kind() {
             "identifier" => self.search.field(
@@ -2820,12 +3023,22 @@ impl<'tree> File<'_, 'tree> {
             }
             _ => return None,
         };
-        let meant = match answer {
+        let mut meant = match answer {
             Answer::Sure(meant) => meant,
             Answer::Unsure => return None,
             Answer::Cut => return near.map(Meant::Variable),
         };
-        let is_read = match &meant {
+        let is_read = match &mut meant {
+            // An assignment here could give the field another text before it is
+            // read. Which field it changes, and when, is not worked out.
+            Meant::Text {
+                may_change: true, ..
+            } if field_name(given).is_none_or(|name| {
+                self.resolved.assigns(&text(name, self.source), self.source)
+            }) =>
+            {
+                false
+            }
             // An assignment is known only for the field its name means by
             // scope. So one reached by inheritance could be set where that
             // is not seen, unless it is `final`.
@@ -2837,12 +3050,16 @@ impl<'tree> File<'_, 'tree> {
             Meant::Text {
                 text,
                 local: Some(local),
+                is_exact,
                 ..
-            } => self
-                .resolved
-                .value(*local, given)
-                .and_then(|value| literal_text(unwrapped(value), self.source))
-                .is_some_and(|held| *held == **text),
+            } => {
+                let held = self
+                    .resolved
+                    .value(*local, given)
+                    .and_then(|value| literal_content(unwrapped(value), self.source))?;
+                *is_exact &= *held == **text;
+                held.trim() == text.trim()
+            }
             Meant::Variable(_) | Meant::Text { .. } => true,
         };
         is_read.then_some(meant)
@@ -2854,13 +3071,9 @@ impl<'tree> File<'_, 'tree> {
     fn meant_in(&self, given: Node<'_>, sources: Sources) -> Option<Meant> {
         let near = self.nearest_named(given);
         let meant = self.meant(given);
-        if sources == Sources::All {
-            if meant.is_none()
-                && near.is_none()
-                && !is_on_this(given)
-                && let Some(name) = field_name(given)
-            {
-                self.search.seek_field(&text(name, self.source));
+        if sources != Sources::Near {
+            if meant.is_none() {
+                self.seek(given);
             }
             return meant;
         }
@@ -2870,6 +3083,17 @@ impl<'tree> File<'_, 'tree> {
             Meant::Text { own, local, .. } => local == Some(near) || own.contains(&near),
         };
         is_near.then_some(Meant::Variable(near))
+    }
+
+    /// Notes the name `given`, for a file that is not read yet may declare it,
+    /// unless it means a variable of this file.
+    fn seek(&self, given: Node<'_>) {
+        if self.nearest_named(given).is_none()
+            && !is_on_this(given)
+            && let Some(name) = field_name(given)
+        {
+            self.search.seek_field(&text(name, self.source));
+        }
     }
 
     /// The variable of this file that a name refers to by its scopes alone.
@@ -3713,8 +3937,20 @@ fn name_used(given: Node<'_>) -> Option<Node<'_>> {
 /// `None` for a text block, a literal with an escape in it, an empty
 /// name, or a text too long to be a name.
 pub(crate) fn literal_text(literal: Node<'_>, source: &[u8]) -> Option<String> {
-    // Four bytes is the most one character takes, and two are the quotes.
-    let longest = MAX_NAME_CHARS.saturating_mul(4).saturating_add(2);
+    name_in(&literal_content(literal, source)?).map(str::to_owned)
+}
+
+/// `text` without the spaces at its ends, when it can be a name.
+pub(crate) fn name_in(text: &str) -> Option<&str> {
+    let name = text.trim();
+    (!name.is_empty() && name.chars().count() <= MAX_NAME_CHARS).then_some(name)
+}
+
+/// All that a plain string literal holds, also when that is nothing or only
+/// spaces. `None` as for [`literal_text`] otherwise.
+pub(crate) fn literal_content(literal: Node<'_>, source: &[u8]) -> Option<String> {
+    // Two bytes are the quotes.
+    let longest = MAX_NAME_BYTES.saturating_add(2);
     if literal.kind() != "string_literal" || literal.byte_range().len() > longest {
         return None;
     }
@@ -3725,9 +3961,17 @@ pub(crate) fn literal_text(literal: Node<'_>, source: &[u8]) -> Option<String> {
     if inner.starts_with('"') || inner.contains('\\') {
         return None;
     }
-    let name = inner.trim();
-    let is_name = !name.is_empty() && name.chars().count() <= MAX_NAME_CHARS;
-    is_name.then(|| name.to_owned())
+    Some(inner.to_owned())
+}
+
+/// The two sides of `sum`, when its operator is `+`.
+pub(crate) fn added(sum: Node<'_>) -> Option<(Node<'_>, Node<'_>)> {
+    sum.child_by_field_name("operator")
+        .filter(|operator| operator.kind() == "+")?;
+    Some((
+        sum.child_by_field_name("left")?,
+        sum.child_by_field_name("right")?,
+    ))
 }
 
 /// The value of a decimal integer literal that fits a key size, such as
@@ -4826,7 +5070,7 @@ class A {
                       \x20   void a(String chosen) throws Exception {\n\
                       \x20       Cipher.getInstance(chosen);\n\
                       \x20       Cipher.getInstance(Other.NAME);\n\
-                      \x20       Cipher.getInstance(\"AES\" + \"/GCM/NoPadding\");\n\
+                      \x20       Cipher.getInstance(\"AES\" + chosen);\n\
                       \x20       Cipher.getInstance(\"\"\"\n            AES\"\"\");\n\
                       \x20       Cipher.getInstance(\"A\\u0045S\");\n\
                       \x20       Cipher.getInstance(\"\");\n\
@@ -5205,13 +5449,282 @@ class A {
         );
     }
 
+    /// The name of the one call of a class with `members`, whose method takes
+    /// `old` and `given`, runs `before` and makes a cipher of `name`; with a
+    /// `?` for a default.
+    fn cipher_of(members: &str, before: &str, name: &str) -> String {
+        let source = format!(
+            "import javax.crypto.Cipher;\nclass A {{\n{members}\n\
+             void use(boolean old, String given) throws Exception {{\n{before}\n\
+             Cipher.getInstance({name});\n}}\n}}\n"
+        );
+        let calls = scan(&source).findings.into_iter();
+        calls
+            .filter(|finding| finding.kind == FindingKind::SourceCall)
+            .map(|finding| {
+                let is_default = finding.confidence == Confidence::Default;
+                finding.variant_name() + if is_default { "?" } else { "" }
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    #[test]
+    fn a_name_joined_from_parts_that_are_each_one_text_is_read() {
+        let parts = r#"static final String KEY = "AES"; static final String MODE = "CBC";
+            static final String WHOLE = KEY + "/" + MODE + "/NoPadding";
+            static final int BITS = 128; static String open = "GCM";
+            private final String held = "/CTR/NoPadding";
+            static String pick() { return KEY + "/GCM/NoPadding"; }
+            private static String mode(String mode) { return KEY + mode; }"#;
+        for (before, name, expected) in [
+            ("", r#""AES" + "/GCM/NoPadding""#, "AES-GCM"),
+            (
+                "",
+                r#"KEY + "/" + MODE + "/" + "PKCS5Padding""#,
+                "AES-CBC-PKCS5",
+            ),
+            (
+                "",
+                r#"KEY + ("/" + (A.MODE + "/PKCS5Padding"))"#,
+                "AES-CBC-PKCS5",
+            ),
+            ("", r#"" " + KEY + "" + " ""#, "AES"),
+            ("", "KEY + this.held", "AES-CTR"),
+            ("", "WHOLE", "AES-CBC-NoPadding"),
+            ("", "pick()", "AES-GCM"),
+            ("", r#"old ? KEY + "/GCM/NoPadding" : "DES""#, "AES-GCM DES"),
+            (
+                r#"String whole = KEY + "/GCM/NoPadding";"#,
+                "whole",
+                "AES-GCM",
+            ),
+            (
+                r#"String whole = KEY; whole = whole + "/GCM/NoPadding";"#,
+                "whole",
+                "AES-GCM",
+            ),
+            (
+                r#"String whole = given; if (whole == null) whole = KEY + "/GCM/NoPadding";"#,
+                "whole",
+                "AES-GCM?",
+            ),
+            // A part that can be something else.
+            ("", "KEY + given", "unknown"),
+            ("", r#"given + "/GCM/NoPadding""#, "unknown"),
+            ("", r#"KEY + "/" + open + "/NoPadding""#, "unknown"),
+            ("", r#"KEY + (old ? "/GCM" : "/CBC")"#, "unknown"),
+            ("", "KEY + MODE.trim()", "unknown"),
+            ("", "KEY + pick()", "unknown"),
+            ("", r#"mode("/GCM/NoPadding")"#, "unknown"),
+            (
+                r#"String mode = "GCM"; if (old) mode = "CBC";"#,
+                r#"KEY + "/" + mode + "/NoPadding""#,
+                "unknown",
+            ),
+            // What is not text, or not joined with `+`.
+            ("", "KEY + BITS", "unknown"),
+            ("", "KEY + '/' + MODE", "unknown"),
+            ("", "KEY + null", "unknown"),
+            ("", r#""AES" - "/GCM/NoPadding""#, "unknown"),
+            ("", r#""" + " ""#, "unknown"),
+            ("", r#"KEY + "\u002fGCM/NoPadding""#, "unknown"),
+        ] {
+            assert_eq!(cipher_of(parts, before, name), expected, "{before} {name}");
+        }
+    }
+
+    #[test]
+    fn joined_names_end_at_the_limits_and_take_no_name_away() {
+        // The text can have more bytes than a name does, in spaces.
+        let long = |count: usize| format!(r#""{}" + "AES""#, " ".repeat(count));
+        assert_eq!(cipher_of("", "", &long(MAX_NAME_BYTES - 3)), "AES");
+        assert_eq!(cipher_of("", "", &long(MAX_NAME_BYTES + 3)), "unknown");
+        let spaces = format!(r#""{}""#, " ".repeat(MAX_NAME_BYTES / 2 + 1));
+        let twice = format!(r#"{spaces} + {spaces} + "AES""#);
+        assert_eq!(cipher_of("", "", &twice), "unknown");
+        let many = |count: usize| format!(r#""AES"{}"#, r#" + """#.repeat(count));
+        assert_eq!(cipher_of("", "", &many(20)), "AES");
+        assert_eq!(cipher_of("", "", &many(MAX_VALUE_NODES)), "unknown");
+
+        // Constants that are joined from each other.
+        let round = r#"static final String ONE = TWO + ""; static final String TWO = ONE + "";"#;
+        assert_eq!(cipher_of(round, "", "ONE"), "unknown");
+
+        // With the joined name there are more than are read, so the call keeps
+        // those it has without it.
+        let named: Vec<String> = [
+            "AES", "DES", "RC4", "RC2", "Blowfish", "DESede", "RSA", "ChaCha20",
+        ]
+        .iter()
+        .map(|name| format!(r#"if (old) name = "{name}";"#))
+        .collect();
+        assert_eq!(named.len(), MAX_VALUES);
+        let before = |first: &str| format!("String name = {first};\n{}", named.join("\n"));
+        let plain = cipher_of("", &before("given"), "name");
+        assert_eq!(plain.matches('?').count(), MAX_VALUES, "{plain}");
+        let joined = before(r#""SE" + "ED""#);
+        assert_eq!(cipher_of("", &joined, "name"), plain);
+        // Names that only calls in the file pass are kept too.
+        let calls: Vec<String> = ["AES", "DES", "RC4", "RC2", "Blowfish", "DESede", "RSA"]
+            .iter()
+            .map(|name| format!(r#"make("{name}");"#))
+            .collect();
+        let passed = |last: &str| {
+            let members = format!(
+                "void make(String name) throws Exception {{ Cipher.getInstance(name); }}\n\
+                 void all() throws Exception {{ make(\"ChaCha20\");\n{}\n{last} }}",
+                calls.join("\n")
+            );
+            cipher_of(&members, "", "\"SEED\"")
+        };
+        assert_eq!(passed("").matches('?').count(), MAX_VALUES);
+        for last in [
+            r#"make("SE" + "ED");"#,
+            "make(android.security.keystore.KeyProperties.DIGEST_MD5);",
+        ] {
+            assert_eq!(passed(last), passed(""), "{last}");
+        }
+    }
+
+    #[test]
+    fn a_constant_read_as_a_part_is_not_reported_on_its_own() {
+        let source = r#"import javax.crypto.Cipher;
+class A {
+    static final String WHOLE = "AES/CBC/PKCS5Padding";
+    void use() throws Exception { Cipher.getInstance(WHOLE + ""); }
+}
+"#;
+        assert_eq!(names_seen(source), ["AES-CBC-PKCS5"]);
+    }
+
+    #[test]
+    fn a_constant_stays_listed_unless_its_call_shows_what_it_names() {
+        for (constant, call, is_listed) in [
+            ("MD5", r#"MessageDigest.getInstance(K + "")"#, false),
+            ("AES", r#"Cipher.getInstance(K + "/GCM/NoPadding")"#, false),
+            ("MD5", r#"Signature.getInstance(K + "withRSA")"#, false),
+            ("AES", r#"Cipher.getInstance(K + "/FOO/BAR")"#, false),
+            (
+                "AES_256",
+                r#"Cipher.getInstance(K + "/GCM/NoPadding")"#,
+                false,
+            ),
+            (
+                "X25519",
+                r#"KeyAgreement.getInstance(K + "withSHA256KDF")"#,
+                false,
+            ),
+            // As the hash or the cipher of another algorithm.
+            ("MD5", r#"Mac.getInstance("Hmac" + K)"#, false),
+            (
+                "SHA-512/256",
+                r#"Signature.getInstance(K + "withRSA")"#,
+                false,
+            ),
+            (
+                "HmacMD5",
+                r#"SecretKeyFactory.getInstance("PBKDF2With" + K)"#,
+                false,
+            ),
+            (
+                "MD5",
+                r#"Cipher.getInstance("PBEWith" + K + "AndDES")"#,
+                false,
+            ),
+            ("DES", r#"Cipher.getInstance("PBEWithMD5And" + K)"#, false),
+            (
+                "AES",
+                r#"Cipher.getInstance("ECIESwith" + K + "-CBC")"#,
+                false,
+            ),
+            // These say less than the name they are read from.
+            (
+                "MD5",
+                r#"Cipher.getInstance("RSA/ECB/OAEPWith" + K + "AndMGF1Padding")"#,
+                true,
+            ),
+            ("AES", r#"Mac.getInstance("Poly1305-" + K)"#, true),
+            (
+                "MD5",
+                r#"Signature.getInstance(K + "andSHA1withRSA")"#,
+                true,
+            ),
+            (
+                "SHA1",
+                r#"Signature.getInstance("MD5and" + K + "withRSA")"#,
+                false,
+            ),
+            ("SHA-512", r#"MessageDigest.getInstance(K + "/256")"#, true),
+            // No call takes that name, or another kind of call does.
+            ("MD5", r#"MessageDigest.getInstance(K + "-custom")"#, true),
+            ("MD5", r#"MessageDigest.getInstance(K + "withRSA")"#, true),
+            (
+                "AES",
+                r#"KeyGenerator.getInstance(K + "/CBC/PKCS5Padding")"#,
+                true,
+            ),
+            ("AES", r#"SSLContext.getInstance(K + "")"#, true),
+            // The signature is RSA, over a hash that is not known.
+            ("MD5", r#"Signature.getInstance(K + "xwithRSA")"#, true),
+            // A curve, and a text that is none.
+            ("Ed25519", r#"new ECGenParameterSpec(K + "")"#, false),
+            ("Ed25519", r#"new ECGenParameterSpec(K + "x")"#, true),
+            // Another call reports it.
+            (
+                "MD5",
+                r#"MessageDigest.getInstance(K + "-custom"); MessageDigest.getInstance(K)"#,
+                false,
+            ),
+            // A key is not the use of the algorithm.
+            ("AES", r#"new SecretKeySpec(key, K + "")"#, true),
+        ] {
+            let source = format!(
+                "import java.security.*;\nimport java.security.spec.*;\nimport javax.crypto.*;\n\
+                 import javax.crypto.spec.*;\nimport javax.net.ssl.*;\nclass A {{\n\
+                 static final String K = \"{constant}\";\n\
+                 void use(byte[] key) throws Exception {{ {call}; }}\n}}\n"
+            );
+            let findings = scan(&source).findings;
+            let listed = findings
+                .iter()
+                .filter(|finding| finding.kind == FindingKind::NameConstant);
+            assert_eq!(listed.count(), usize::from(is_listed), "{call}");
+        }
+        // Through a constant that is joined, too.
+        let source = r#"import java.security.MessageDigest;
+class A {
+    static final String OLD = "MD5", WHOLE = OLD + "-custom";
+    void use() throws Exception { MessageDigest.getInstance(WHOLE); }
+}
+"#;
+        assert_eq!(names_seen(source), ["MD5", "MD5-CUSTOM"]);
+    }
+
+    #[test]
+    fn a_curve_can_be_joined_from_parts() {
+        let source = r#"import java.security.*;
+import java.security.spec.ECGenParameterSpec;
+class A {
+    static final String FIELD = "secp256";
+    void use() throws Exception {
+        KeyPairGenerator keys = KeyPairGenerator.getInstance("EC");
+        keys.initialize(new ECGenParameterSpec(FIELD + "r1"));
+    }
+}
+"#;
+        let findings = scan(source).findings;
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert!(findings[0].parameters.curve.is_some(), "{findings:?}");
+    }
+
     #[test]
     fn a_name_whose_value_can_change_or_is_not_known_is_not_read() {
         let source = r#"import javax.crypto.Cipher;
 class Other { static final String NAME = "AES"; }
 class A {
     static final String COMPUTED = "AES".trim();
-    static final String JOINED = "AES" + "/GCM/NoPadding";
+    static final String JOINED = "AES" + "/GCM/NoPadding".trim();
     void grown() throws Exception { String name = "AES"; name += "/GCM/NoPadding"; Cipher.getInstance(name); }
     void late() throws Exception { String name; Cipher.getInstance(name); name = "AES"; }
     void compounded() throws Exception { String name; name += "AES"; Cipher.getInstance(name); }

@@ -1830,6 +1830,30 @@ fn a_constant_of_another_file_names_the_call() {
 }
 
 #[test]
+fn a_changeable_field_and_joined_constants_of_other_files_name_the_call() {
+    // `Buoys` is found only once the join in `Marks` asks for it.
+    let others = [
+        (
+            "lib/Marks.java",
+            "package org.harborline.docks;\nclass Marks {\n\
+             static String OPEN = \"MD5\";\n\
+             static final String SEAL = Buoys.FAMILY + \"-1\"; }\n",
+        ),
+        (
+            "lib/Buoys.java",
+            "package org.harborline.docks;\nclass Buoys { static final String FAMILY = \"SHA\"; }\n",
+        ),
+    ];
+    for (name, expected) in [("Marks.OPEN", "MD5"), ("Marks.SEAL", "SHA-1")] {
+        let root = dock_tree("cli-joined", "", "", name, &others);
+        for options in [&["--cbom", "-"][..], &["--cbom", "-", "--exclude", "lib/"]] {
+            let (_, stdout, stderr) = run(&root, options);
+            assert_eq!(called_names(&stdout), [expected], "{name} {stderr}");
+        }
+    }
+}
+
+#[test]
 fn constants_are_followed_through_files_left_out() {
     // `Dock` inherits it through a class whose file does not name it. Java
     // takes it before the one that is imported.

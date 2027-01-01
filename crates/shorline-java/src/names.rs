@@ -30,6 +30,34 @@ impl Named {
             primitive: None,
         }
     }
+
+    /// Whether a finding with this shows what `part` names: as its own
+    /// algorithm, or as the hash or the cipher that it is built on.
+    ///
+    /// Not every name does. That of RSA-OAEP leaves its hash out, and a name
+    /// this table lacks shows no algorithm at all.
+    pub(crate) fn shows(&self, part: &Self) -> bool {
+        let (own, of) = (&self.parameters, &part.parameters);
+        let is_own = self.algorithm == part.algorithm
+            && agrees(own.key_size.as_ref(), of.key_size.as_ref())
+            && agrees(own.truncated_from.as_ref(), of.truncated_from.as_ref())
+            && agrees(own.parameter_set.as_ref(), of.parameter_set.as_ref())
+            && agrees(own.curve.as_ref(), of.curve.as_ref())
+            && agrees(own.digest.as_ref(), of.digest.as_ref());
+        let hash = match part.algorithm {
+            // `PBKDF2WithHmacSHA256` shows the HMAC by its hash.
+            Algorithm::Hmac => of.digest.clone(),
+            _ => hash_digest(&part.algorithm, of),
+        };
+        is_own
+            || (hash.is_some() && hash == own.digest)
+            || own.cipher.as_ref() == Some(&part.algorithm)
+    }
+}
+
+/// Whether `own` is what `stated` gives, when that gives anything.
+fn agrees<T: PartialEq>(own: Option<&T>, stated: Option<&T>) -> bool {
+    stated.is_none() || own == stated
 }
 
 #[derive(Debug, Deserialize)]
@@ -1651,6 +1679,32 @@ mod tests {
             named.algorithm.default_primitive(&named.parameters),
             Some(Primitive::Mac)
         );
+    }
+
+    #[test]
+    fn a_name_shows_another_only_where_it_says_all_of_it() {
+        let table = table();
+        for (own, part, is_shown) in [
+            ("X25519", "X25519", true),
+            ("X25519", "X448", false),
+            ("AES_256", "AES", true),
+            ("AES", "AES_256", false),
+            ("SLH-DSA-SHA2-128s", "SLH-DSA", true),
+            ("SLH-DSA-SHA2-128s", "SLH-DSA-SHA2-128f", false),
+            ("SHA-256", "SHA-512/256", false),
+            ("HmacSHA512", "HmacSHA512", true),
+            ("HmacSHA512", "HmacSHA512/256", false),
+            ("SHA256withRSA", "SHA-256", true),
+            ("SHA256withRSA", "SHA-512", false),
+            ("SHA256withRSA", "AES", false),
+            ("ECIESwithSHA256andAES-CBC", "AES", true),
+            ("ECIESwithSHA256andAES-CBC", "SHA-256", true),
+            ("PBKDF2WithHmacSHA256", "HmacSHA256", true),
+            ("PBKDF2WithHmacSHA256", "HmacSHA512", false),
+        ] {
+            let shows = table.resolve_any(own).shows(&table.resolve_any(part));
+            assert_eq!(shows, is_shown, "{own}: {part}");
+        }
     }
 
     #[test]

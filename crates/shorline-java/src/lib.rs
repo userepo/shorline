@@ -6,14 +6,17 @@
 //! An [`Analyzer`] parses a Java source file and reports each call or
 //! constructor that selects a cryptographic algorithm as a
 //! `shorline_core::Finding`. It also reports, at low confidence, each
-//! string constant that names an algorithm no matched call reads, and, as
-//! key material, each key built from bytes with `new SecretKeySpec`.
+//! string constant that names an algorithm no matched call reads, or that
+//! one reads only as a part of a joined name and does not show in its own
+//! finding, and, as key material, each key built from bytes with `new
+//! SecretKeySpec`.
 //!
 //! What it recognizes is data, not code: a table of rules, each naming a
 //! static method or a constructor and which of its arguments holds the
 //! algorithm name or the curve; a table of the names and curves Java code
-//! writes; and a table of the modules whose import brings in a class some
-//! rule names. All three ship inside the crate.
+//! writes; a table of the modules whose import brings in a class some
+//! rule names; and a table of constants that libraries declare. All four
+//! ship inside the crate.
 //!
 //! The rules cover the factory methods of the Java Cryptography
 //! Architecture: `Cipher`, `Signature`, `KeyPairGenerator`, `KeyAgreement`,
@@ -36,11 +39,16 @@
 //!
 //! It can also be a constant that another file declares: a `static final
 //! String` whose value is a literal or another such constant, named with
-//! its class, through a static import, or inherited. One file's scan does
+//! its class, through a static import, or inherited. One that is not `final`
+//! gives its value as a default. One file's scan does
 //! not see it. Each [`Scan`] returns the [`Declarations`] of its file and
 //! what it [`Sought`] elsewhere; a [`DeclarationIndex`] made of all the
 //! declarations tells which files to pass to [`Analyzer::rescan`], which
-//! reads those constants.
+//! reads those constants. The constants of a few classes of libraries are in
+//! a table, and need no other file.
+//!
+//! It can be joined from parts with `+`, when each is a literal or a name that
+//! can hold only one text.
 //!
 //! A parameter holds what the calls in the same file pass to its method or
 //! constructor; the constants of an enum are calls of its constructor. That
@@ -118,8 +126,9 @@
 //! # Limits
 //!
 //! - An argument with no name the code shows gives a finding with no
-//!   algorithm: a constant of the JDK or of a library, a parameter with no
-//!   fallback that no call read here gives a name, a concatenation, or what
+//!   algorithm: a constant of the JDK or of a library that the table does
+//!   not have, a parameter with no fallback that no call read here gives a
+//!   name, a text joined with `+` from a part that can be several, or what
 //!   a method returns, unless the method is of this file, cannot be
 //!   overridden, and returns names itself. A method is not read when
 //!   another of its name takes the same number of parameters or a variable
@@ -178,8 +187,11 @@
 //! - More than 8 names, a local set in more than 32 places, a chain of
 //!   more than 8 names that each hold the next, or a value that takes
 //!   more than 64 branches, returns, names and calls to read leaves the
-//!   argument unknown. Where that comes from what calls pass, or from
-//!   constants of other files, the argument is read without either.
+//!   argument unknown. Where that comes from names joined with `+`, from
+//!   constants of libraries, or from fields of other files that are not
+//!   `final`, the argument is first read without those. Where it still
+//!   comes from what calls pass, or from constants of other files, the
+//!   argument is read without either.
 //! - A key size or curve is read only from a generator held in a local
 //!   variable and set in the same method. Every initializer call on it
 //!   counts, wherever it runs: one inside an `if`, or one after the keys
@@ -214,9 +226,15 @@
 //!   its imports and its package bring in. Where their values differ, or
 //!   one is not a text constant, the name is not read. A search past a
 //!   limit, such as 64 steps up from a type to its supertypes, counts for
-//!   nothing: the name is read as its own file alone shows it.
-//! - An inherited field that is not `final` is not read, since an
-//!   assignment to it in the class that inherits it is not told apart.
+//!   nothing: the name is read as its own file alone shows it. The searches
+//!   for one file also share a limit. Where they pass it, the whole file is
+//!   read without names joined with `+`, constants of libraries, and fields
+//!   of other files that are not `final`.
+//! - A field of another file that is `static` and not `final` is a
+//!   default, whether the code names its class or inherits it. It is not
+//!   read in a file that assigns anything of its name, since which field
+//!   the assignment changes is not told apart. An inherited field of the
+//!   same file is read only when it is `final`, for the same reason.
 //! - A type that no file of the index declares is passed over. When a class
 //!   inherits a constant or a member type from such a type, or the file's
 //!   package has such a class, another of the same name may be read in its
@@ -262,6 +280,7 @@
 //! [`GradleAnalyzer::findings`] says how versions are found.
 
 mod analyzer;
+mod constants;
 mod declarations;
 mod gradle;
 mod libraries;
@@ -300,6 +319,9 @@ const NAMES: &str = include_str!("../rules/names.toml");
 
 /// The modules whose import brings in classes the rules match.
 const MODULES: &str = include_str!("../rules/modules.toml");
+
+/// The constants of libraries that Java code passes as algorithm names.
+const CONSTANTS: &str = include_str!("../rules/constants.toml");
 
 /// The crypto libraries that ship with Shorline, by Maven coordinates.
 const LIBRARIES: &str = include_str!("../rules/libraries.toml");
