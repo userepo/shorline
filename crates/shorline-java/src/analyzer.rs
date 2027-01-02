@@ -1,5 +1,6 @@
 //! The engine: parses a Java file and applies the rules to it.
 
+mod enums;
 mod tables;
 
 #[cfg(test)]
@@ -12,6 +13,7 @@ use std::ffi::OsStr;
 use std::io;
 use std::ops::{ControlFlow, Range};
 use std::path::{Path, PathBuf};
+use std::slice;
 use std::time::{Duration, Instant};
 
 use shorline_core::{
@@ -21,7 +23,10 @@ use shorline_core::{
 use tree_sitter::{Language, Node, ParseOptions, ParseState, Parser, Tree};
 
 use crate::constants;
-use crate::declarations::{BodyIndex, DeclarationIndex, Declarations, Import, ImportKind, Sought};
+use crate::declarations::{
+    BodyIndex, Condition, ConditionSet, DeclarationIndex, Declarations, Import, ImportKind,
+    MemberKind, Sought,
+};
 use crate::modules::ModuleTable;
 use crate::names::{NameTable, Named, hash_digest, protocol};
 use crate::rules::{
@@ -77,7 +82,7 @@ const NAME_CONSTANT_RULE: &str = "java/name-constant";
 /// The most names one argument may hold before its algorithm is not
 /// known. Code that picks among a few names writes each; past this, the
 /// call is more likely to take any name it is given.
-const MAX_VALUES: usize = 8;
+pub(crate) const MAX_VALUES: usize = 8;
 
 /// The most names followed from an argument to a value: a local holding a
 /// local holding a constant is three. It also ends a chain of locals that
@@ -315,6 +320,8 @@ struct Pending<'tree> {
     /// Whether the names beside it are still read where it cannot be: a call
     /// in the file passes it to a parameter, or a table holds it.
     hides_none: bool,
+    /// What the names read from it rest on, of the conditions in [`Outside`].
+    rests_on: ConditionSet,
 }
 
 /// Whether reading a value follows a call to a method of the file, and
@@ -362,13 +369,51 @@ enum Constants {
     Together,
 }
 
-/// The constants of an enum that a name can hold.
+/// The constants of an enum that a name can hold, each as a `C`.
 #[derive(Debug)]
-enum Held<'tree> {
+enum Held<C> {
     /// Any of them: the name can hold a value that the code does not fix.
     Any,
     /// These alone, each written in the file.
-    Only(Vec<Node<'tree>>),
+    Only(Vec<C>),
+}
+
+/// What an expression asks an object for, when it can be one of an enum.
+#[derive(Debug, Clone, Copy)]
+struct Asked<'tree> {
+    object: Node<'tree>,
+    /// The name of the field or the method.
+    member: Node<'tree>,
+    kind: MemberKind,
+}
+
+/// What a read of the values of one expression leaves for other files to
+/// tell, and what it took.
+#[derive(Debug, Default)]
+struct Outside<'tree> {
+    /// Each name, with those of `conditions` that it rests on.
+    names: Vec<(NameLeft<'tree>, ConditionSet)>,
+    /// What the read rests on that other files can change.
+    conditions: Vec<Condition>,
+    /// Those noted for the expression that is being read.
+    noted: ConditionSet,
+    /// The most names and calls that it took to get to a name.
+    hops: usize,
+    /// How many expressions it looked at.
+    looked: usize,
+}
+
+/// The names of variables that a read went through, each with the conditions
+/// that it then rested on.
+#[derive(Debug, Default)]
+struct ReadBefore<'tree>(HashMap<(Node<'tree>, Calls<'tree>), ConditionSet>);
+
+/// A name that a read leaves for other files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NameLeft<'tree> {
+    Text(String),
+    /// A name or a path that this file gives no value.
+    Written(Node<'tree>),
 }
 
 /// What a value is looked at for, to tell whether the code fixes it.
@@ -401,7 +446,9 @@ enum SettledBy<'tree> {
 struct Through<'tree> {
     /// The names of constants, read with `name()`.
     names: Vec<String>,
-    /// The field that was read, when it is a constant of the file.
+    /// The field of the file that was read.
+    field: Option<VariableIndex>,
+    /// The same, when it is a constant.
     constant: Option<VariableIndex>,
     /// The expressions still to read.
     next: Vec<Pending<'tree>>,
@@ -637,10 +684,21 @@ impl Analyzer {
         }
         let tree = self.tree(&source).ok()?;
         let root = tree.root_node();
-        let mut declarations = self.outline(root, &source).names.take_declarations();
-        let imports = Imports::read(root, &source, &self.modules);
-        declarations.place(path, imports.package.as_deref(), imports.written);
+        let outline = self.outline(root, &source);
+        let mut names = outline.names;
+        let mut declarations = names.take_declarations();
+        let mut imports = Imports::read(root, &source, &self.modules);
+        let written = std::mem::take(&mut imports.written);
+        declarations.place(path, imports.package.as_deref(), written);
         declarations.leave_out();
+        let shared = names.shared_enums(&declarations, &source);
+        if !shared.is_empty() {
+            let mut uses = self.uses(&[], &[], outline.sources, &source);
+            uses.extend(link_calls(&mut names, &[], &source));
+            let resolved = names.resolve(&uses, &source);
+            let known = self.enum_names(path, &source, &declarations, resolved, &imports, shared);
+            declarations.set_enum_names(known);
+        }
         Some(declarations)
     }
 
@@ -674,9 +732,9 @@ impl Analyzer {
     }
 
     /// Scans one Java file as [`Analyzer::scan`] does, and reads the
-    /// constants of other files it uses from `index`. A class that extends one
-    /// of another file is checked for methods that it inherits there, too: a
-    /// call may mean one of them instead of its own.
+    /// constants and enums of other files it uses from `index`. A class that
+    /// extends one of another file is checked for methods that it inherits
+    /// there, too: a call may mean one of them instead of its own.
     ///
     /// `index` holds the declarations of the tree, those of this file
     /// included. Only a file whose first scan sought something the index has
@@ -732,8 +790,13 @@ impl Analyzer {
         }
         // All the searches for a file share their steps. What reading more
         // texts took could be missing for a name that is read without them.
+        let (mut fewer, steps) = read(Sources::NoFarEnums);
+        fewer.sought.merge(&scan.sought);
+        if steps == Steps::Enough {
+            return Ok(fewer);
+        }
         let (mut plain, _) = read(Sources::Plain);
-        plain.sought.merge(&scan.sought);
+        plain.sought.merge(&fewer.sought);
         Ok(plain)
     }
 
@@ -756,30 +819,26 @@ impl Analyzer {
             sources: value_sources,
         } = self.outline(root, source);
         let mut imports = Imports::read(root, source, &self.modules);
+        let written = std::mem::take(&mut imports.written);
         let mut declarations = names.take_declarations();
-        declarations.place(
-            path,
-            imports.package.as_deref(),
-            std::mem::take(&mut imports.written),
-        );
+        declarations.place(path, imports.package.as_deref(), written);
         let beside = class_files.beside(path, imports.package.as_deref());
-        let meanings: Vec<Vec<ClassMeaning>> = self
-            .rules
-            .iter()
-            .map(|rule| {
-                rule.classes
-                    .iter()
-                    .map(|class| ClassMeaning::read(class, &imports, &declared, &beside))
-                    .collect()
-            })
+        let read = |class| ClassMeaning::read(class, &imports, &declared, &beside);
+        let rules = self.rules.iter();
+        let meanings: Vec<Vec<ClassMeaning>> = rules
+            .map(|rule| rule.classes.iter().map(read).collect())
             .collect();
         let matches: Vec<Match<'_>> = candidates
             .iter()
             .filter_map(|candidate| self.matching(*candidate, &meanings, source))
             .collect();
 
+        let shared = names.shared_enums(&declarations, source);
         let mut uses = self.uses(&matches, &initializations, value_sources, source);
-        uses.extend(link_calls(&mut names, &matches, source));
+        // Without a call of either kind, nothing asks what a parameter holds.
+        if !matches.is_empty() || shared.iter().any(|shared| !shared.members.is_empty()) {
+            uses.extend(link_calls(&mut names, &matches, source));
+        }
         let resolved = names.resolve(&uses, source);
 
         let search = Search::new(&declarations, index, &self.libraries, source.len(), sources);
@@ -850,6 +909,12 @@ impl Analyzer {
 
         let steps = search.steps();
         let sought = search.into_sought();
+        // One that ran out of steps is read again, except for the last.
+        let is_kept = steps == Steps::Enough || sources == Sources::Plain;
+        if is_kept && !shared.is_empty() {
+            let known = self.enum_names(path, source, &declarations, resolved, &imports, shared);
+            declarations.set_enum_names(known);
+        }
         let scan = Scan {
             findings: findings.into_iter().map(|(_, finding)| finding).collect(),
             syntax_errors: root.has_error(),
@@ -1861,9 +1926,10 @@ impl<'tree> File<'_, 'tree> {
     ///
     /// A parameter comes in with what the calls in this file pass (see
     /// `Resolved::passed`), and where the method is read for what one call
-    /// of it returns, with what that call passes. A name read through an enum
-    /// or a table of this file comes in with each that it can be there (see
-    /// [`Self::through_enum`] and [`Self::through_table`]).
+    /// of it returns, with what that call passes. A name read through an enum,
+    /// or a table of this file, comes in with each that it can be there (see
+    /// [`Self::through_enum`], [`Self::through_far_enum`] and
+    /// [`Self::through_table`]).
     ///
     /// A value that cannot be read, such as what a method of another file
     /// returns, does not hide the names that can: it makes them open, as
@@ -1881,36 +1947,43 @@ impl<'tree> File<'_, 'tree> {
         sources: Sources,
         constants: Constants,
     ) -> Option<Values> {
+        let start = vec![Pending::first(given)];
+        let values = self.values_of(start, sources, constants, None)?;
+        (!values.texts.is_empty()).then_some(values)
+    }
+
+    /// The same for all that `pending` holds, with what it leaves for other
+    /// files put into `outside`. It may find no name.
+    fn values_of<'name>(
+        &self,
+        mut pending: Vec<Pending<'name>>,
+        sources: Sources,
+        constants: Constants,
+        mut outside: Option<&mut Outside<'name>>,
+    ) -> Option<Values>
+    where
+        'tree: 'name,
+    {
         let mut values = Values::default();
-        let mut pending = vec![Pending {
-            node: given,
-            hops: 0,
-            calls: Calls::Follow,
-            among: Among::All,
-            hides_none: false,
-        }];
-        let mut read = HashSet::new();
+        let mut read = ReadBefore::default();
         let mut looked = 0_usize;
         while let Some(reading) = pending.pop() {
             looked = looked.saturating_add(1);
+            self.go_on_to(reading, outside.as_deref_mut());
             if looked > MAX_VALUE_NODES {
                 return None;
             }
             let node = unwrapped(reading.node);
             let calls = reading.calls;
-            if sources != Sources::Near
-                && let Some(through) = self
-                    .through_enum(node, reading, constants)
-                    .or_else(|| self.through_table(node, reading))
-            {
-                pending.extend(values.take_in(through)?);
+            if let Some(through) = self.through(node, reading, sources, constants) {
+                pending.extend(self.take_in(through, &mut values, outside.as_deref_mut())?);
                 continue;
             }
             // Pushed last to first, so values come in the order of the file.
             let next = match node.kind() {
                 "string_literal" => {
                     match literal_text(node, self.source) {
-                        Some(text) => values.add(text)?,
+                        Some(text) => self.add_name(text, &mut values, outside.as_deref_mut())?,
                         None if reading.hides_none => values.is_open = true,
                         None => return None,
                     }
@@ -1924,6 +1997,7 @@ impl<'tree> File<'_, 'tree> {
                 "identifier" | "field_access" => match self.meant_in(node, sources) {
                     // Declared where it cannot be seen, or with more than
                     // one value: a value not shown here.
+                    None if self.leaves(node, outside.as_deref_mut()) => continue,
                     None => None,
                     Some(Meant::Text {
                         is_plain: false, ..
@@ -1938,15 +2012,20 @@ impl<'tree> File<'_, 'tree> {
                         if reading.hops.saturating_add(more) >= MAX_VALUE_HOPS {
                             return None;
                         }
+                        if may_change {
+                            self.note_name(node, outside.as_deref_mut());
+                        }
                         values.is_open |= may_change;
                         values.constants.extend(own);
-                        values.add(text.trim().to_owned())?;
+                        let text = text.trim().to_owned();
+                        self.add_name(text, &mut values, outside.as_deref_mut())?;
                         continue;
                     }
                     // Read here before, as a field that keeps its own value
                     // reads itself again: nothing new.
-                    Some(Meant::Variable(_)) if !read.insert((node, calls)) => continue,
+                    Some(Meant::Variable(_)) if !read.is_new(node, reading) => continue,
                     Some(Meant::Variable(variable)) => {
+                        self.note_field(Some(variable), outside.as_deref_mut());
                         let kind = self.resolved.declared(variable)?.kind;
                         if kind == VariableKind::Constant {
                             values.constants.push(variable);
@@ -1969,7 +2048,8 @@ impl<'tree> File<'_, 'tree> {
                         values.is_open = true;
                         continue;
                     };
-                    values.add(joined.text.clone())?;
+                    let text = joined.text.clone();
+                    self.add_name(text, &mut values, outside.as_deref_mut())?;
                     values.joined.push(joined);
                     continue;
                 }
@@ -1982,10 +2062,75 @@ impl<'tree> File<'_, 'tree> {
             if reading.hops >= MAX_VALUE_HOPS {
                 return None;
             }
-            let hops = reading.hops.saturating_add(1);
-            pending.extend(next.into_iter().rev().map(|next| Pending { hops, ..next }));
+            let next = Through {
+                next,
+                ..Through::default()
+            };
+            pending.extend(self.take_in(next, &mut values, outside.as_deref_mut())?);
         }
-        (!values.texts.is_empty()).then_some(values)
+        Some(values)
+    }
+
+    /// Adds `through`, what the expression read now gives, to `values` and to
+    /// `outside`. Gives the expressions still to read, last to first; `None`
+    /// when there are then too many names, or too many hops.
+    fn take_in<'name>(
+        &self,
+        through: Through<'name>,
+        values: &mut Values,
+        mut outside: Option<&mut Outside<'_>>,
+    ) -> Option<impl Iterator<Item = Pending<'name>> + use<'name>> {
+        self.note_field(through.field, outside.as_deref_mut());
+        let rests_on = self.keep(&through.names, outside);
+        values.is_open |= through.is_open;
+        values.constants.extend(through.constant);
+        for name in through.names {
+            values.add(name)?;
+        }
+        if through.next.iter().any(|next| next.hops >= MAX_VALUE_HOPS) {
+            return None;
+        }
+        let next = through.next.into_iter().rev();
+        Some(next.map(move |next| {
+            let hops = next.hops.saturating_add(1);
+            Pending {
+                hops,
+                rests_on,
+                ..next
+            }
+        }))
+    }
+
+    /// The same for `text`, a name that the expression gives. `None` when there
+    /// are then too many.
+    fn add_name(
+        &self,
+        text: String,
+        values: &mut Values,
+        outside: Option<&mut Outside<'_>>,
+    ) -> Option<()> {
+        self.keep(slice::from_ref(&text), outside);
+        values.add(text)
+    }
+
+    /// What `node` reads through an enum or a table, as far as `sources` has
+    /// it.
+    fn through<'name>(
+        &self,
+        node: Node<'name>,
+        reading: Pending<'name>,
+        sources: Sources,
+        constants: Constants,
+    ) -> Option<Through<'name>>
+    where
+        'tree: 'name,
+    {
+        if sources == Sources::Near {
+            return None;
+        }
+        self.through_enum(node, reading, constants)
+            .or_else(|| self.through_far_enum(node, reading, sources))
+            .or_else(|| self.through_table(node, reading))
     }
 
     /// What the method of this file that the call `read` is sure to run
@@ -2208,35 +2353,32 @@ impl<'tree> File<'_, 'tree> {
         if !self.resolved.has_enums() {
             return None;
         }
-        let (object, member, is_call) = match node.kind() {
-            "field_access" => (
-                node.child_by_field_name("object")?,
-                node.child_by_field_name("field")?,
-                false,
-            ),
-            "method_invocation" => {
-                let arguments = node.child_by_field_name("arguments")?;
-                if argument(arguments, 0).is_some() {
-                    return None;
-                }
-                (
-                    node.child_by_field_name("object")?,
-                    node.child_by_field_name("name")?,
-                    true,
-                )
-            }
-            _ => return None,
-        };
-        if member.kind() != "identifier" {
-            return None;
-        }
-        let (home, held) = self.held(object, reading)?;
+        let asked = Asked::read(node)?;
+        let (home, held) = self.held(asked.object, reading)?;
+        let member = text(asked.member, self.source);
+        self.read_member(home, held, &member, asked.kind, reading, constants)
+    }
+
+    /// What `member`, a field or a method of the enum with the body `home`,
+    /// gives for the constants `held`. `reading` is where it is asked for.
+    fn read_member<'name>(
+        &self,
+        home: BodyIndex,
+        held: Held<Node<'name>>,
+        member: &str,
+        kind: MemberKind,
+        reading: Pending<'name>,
+        constants: Constants,
+    ) -> Option<Through<'name>>
+    where
+        'tree: 'name,
+    {
+        let is_call = kind == MemberKind::Method;
         let mut through = Through {
             // A constant may be in the part that did not parse.
             is_open: self.resolved.is_partial(),
             ..Through::default()
         };
-        let member = text(member, self.source);
         if is_call && member == "name" {
             let constants = match &held {
                 Held::Any => self.resolved.constants(home),
@@ -2255,7 +2397,7 @@ impl<'tree> File<'_, 'tree> {
             return None;
         }
         let accessor = if is_call {
-            Some(self.resolved.accessor(home, &member)?)
+            Some(self.resolved.accessor(home, member)?)
         } else {
             None
         };
@@ -2277,8 +2419,9 @@ impl<'tree> File<'_, 'tree> {
             });
             through.next = read.take(MAX_VALUE_NODES.saturating_add(1)).collect();
         } else {
-            let field = self.resolved.field_in(home, &member)?;
+            let field = self.resolved.field_in(home, member)?;
             let kind = self.resolved.declared(field)?.kind;
+            through.field = Some(field);
             through.constant = (kind == VariableKind::Constant).then_some(field);
             for calls in objects {
                 let (given, is_open) = self.given(
@@ -2308,7 +2451,7 @@ impl<'tree> File<'_, 'tree> {
     fn objects_read<'name>(
         &self,
         home: BodyIndex,
-        held: Held<'name>,
+        held: Held<Node<'name>>,
         accessor: Option<&Method<'tree>>,
         constants: Constants,
     ) -> Option<(Vec<Calls<'name>>, Among, bool)>
@@ -2446,7 +2589,7 @@ impl<'tree> File<'_, 'tree> {
         &self,
         object: Node<'name>,
         used: Pending<'name>,
-    ) -> Option<(BodyIndex, Held<'name>)>
+    ) -> Option<(BodyIndex, Held<Node<'name>>)>
     where
         'tree: 'name,
     {
@@ -2460,7 +2603,30 @@ impl<'tree> File<'_, 'tree> {
         let home = self
             .resolved
             .enum_held(variable, self.source, self.search)?;
-        let mut only: Vec<Node<'name>> = Vec::new();
+        let constant_at = |node| {
+            let (of, constant) = self.enum_constant(node)?;
+            Some((of == home).then_some(constant))
+        };
+        let mut held = self.constants_held(object, used, constant_at)?;
+        if let Held::Only(only) = &mut held {
+            only.sort_by_key(Node::start_byte);
+        }
+        Some((home, held))
+    }
+
+    /// Which constants of an enum `object`, a name declared with its type, can
+    /// hold, as [`Self::held`] tells. `constant_at` gives the one that an
+    /// expression is, with nothing in it for one of another enum.
+    fn constants_held<'name, C: PartialEq>(
+        &self,
+        object: Node<'name>,
+        used: Pending<'name>,
+        constant_at: impl Fn(Node<'name>) -> Option<Option<C>>,
+    ) -> Option<Held<C>>
+    where
+        'tree: 'name,
+    {
+        let mut only: Vec<C> = Vec::new();
         let (mut is_any, mut is_unread) = (false, false);
         let mut seen = HashSet::new();
         let mut pending = vec![Pending {
@@ -2480,13 +2646,17 @@ impl<'tree> File<'_, 'tree> {
                     pending.extend(branches(node).map(|node| Pending { node, ..value }));
                 }
                 "identifier" | "field_access" => {
-                    if let Some((of, constant)) = self.enum_constant(node) {
-                        if of != home {
-                            is_unread = true;
-                        } else if !only.contains(&constant) {
+                    match constant_at(node) {
+                        Some(Some(constant)) if only.contains(&constant) => continue,
+                        Some(Some(constant)) => {
                             only.push(constant);
+                            continue;
                         }
-                        continue;
+                        Some(None) => {
+                            is_unread = true;
+                            continue;
+                        }
+                        None => {}
                     }
                     let Some(Meant::Variable(variable)) = self.meant(node) else {
                         is_unread = true;
@@ -2525,12 +2695,11 @@ impl<'tree> File<'_, 'tree> {
             }
         }
         if is_any {
-            Some((home, Held::Any))
+            Some(Held::Any)
         } else if is_unread || only.is_empty() {
             None
         } else {
-            only.sort_by_key(Node::start_byte);
-            Some((home, Held::Only(only)))
+            Some(Held::Only(only))
         }
     }
 
@@ -3114,29 +3283,57 @@ impl<'tree> File<'_, 'tree> {
     }
 }
 
-impl Values {
-    /// Adds what a read through an enum or a table gives. Gives the
-    /// expressions still to read, last to first; `None` when there are then
-    /// too many names, or too many hops.
-    fn take_in<'tree>(
-        &mut self,
-        through: Through<'tree>,
-    ) -> Option<impl Iterator<Item = Pending<'tree>>> {
-        self.is_open |= through.is_open;
-        self.constants.extend(through.constant);
-        for name in through.names {
-            self.add(name)?;
+impl<'tree> Pending<'tree> {
+    /// The argument `node` itself, which nothing was followed to get to.
+    fn first(node: Node<'tree>) -> Self {
+        Self {
+            node,
+            hops: 0,
+            calls: Calls::Follow,
+            among: Among::All,
+            hides_none: false,
+            rests_on: ConditionSet::default(),
         }
-        if through.next.iter().any(|next| next.hops >= MAX_VALUE_HOPS) {
-            return None;
-        }
-        let next = through.next.into_iter().rev();
-        Some(next.map(|next| Pending {
-            hops: next.hops.saturating_add(1),
-            ..next
-        }))
     }
+}
 
+impl<'tree> ReadBefore<'tree> {
+    /// Whether reading `node` as `reading` can give something new: it was not
+    /// read before, or only where that rested on more. It then counts as read.
+    fn is_new(&mut self, node: Node<'tree>, reading: Pending<'tree>) -> bool {
+        let before = self.0.get(&(node, reading.calls));
+        let is_new = !before.is_some_and(|before| before.is_within(reading.rests_on));
+        if is_new {
+            self.0.insert((node, reading.calls), reading.rests_on);
+        }
+        is_new
+    }
+}
+
+impl<'tree> Asked<'tree> {
+    /// What `node` asks for, when it is `x.field` or `x.method()`.
+    fn read(node: Node<'tree>) -> Option<Self> {
+        let (member, kind) = match node.kind() {
+            "field_access" => (node.child_by_field_name("field")?, MemberKind::Field),
+            "method_invocation" => {
+                let arguments = node.child_by_field_name("arguments")?;
+                if argument(arguments, 0).is_some() {
+                    return None;
+                }
+                (node.child_by_field_name("name")?, MemberKind::Method)
+            }
+            _ => return None,
+        };
+        let object = node.child_by_field_name("object")?;
+        (member.kind() == "identifier").then_some(Self {
+            object,
+            member,
+            kind,
+        })
+    }
+}
+
+impl Values {
     /// Adds a name; `None` when there are then more than [`MAX_VALUES`].
     fn add(&mut self, text: String) -> Option<()> {
         if !self.texts.contains(&text) {
@@ -3618,9 +3815,6 @@ fn link_calls<'tree>(
     matches: &[Match<'tree>],
     source: &[u8],
 ) -> Vec<Node<'tree>> {
-    if matches.is_empty() {
-        return Vec::new();
-    }
     let foreign = matches.iter().map(|found| found.candidate.node.id());
     let calls = names.link_calls(foreign.collect(), source);
     let mut uses = calls.objects;

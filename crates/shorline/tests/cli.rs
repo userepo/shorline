@@ -1854,6 +1854,36 @@ fn a_changeable_field_and_joined_constants_of_other_files_name_the_call() {
 }
 
 #[test]
+fn an_enum_of_another_file_names_the_call() {
+    // `Names` is found only once the enum asks for it.
+    let others = [
+        (
+            "lib/Suite.java",
+            "package org.harborline.docks;\nenum Suite {\n\
+             OLD(Names.SEAL), NEW(Suite.LAST);\n\
+             static final String LAST = \"SHA-256\";\n\
+             private final String digest;\n\
+             Suite(String digest) { this.digest = digest; }\n\
+             String digest() { return digest; } }\n",
+        ),
+        (
+            "lib/Names.java",
+            "package org.harborline.docks;\nclass Names { static final String SEAL = \"SHA-1\"; }\n",
+        ),
+    ];
+    for (name, expected) in [
+        ("Suite.OLD.digest()", "SHA-1"),
+        ("Suite.NEW.digest()", "SHA-256"),
+    ] {
+        let root = dock_tree("cli-enum", "", "", name, &others);
+        for options in [&["--cbom", "-"][..], &["--cbom", "-", "--exclude", "lib/"]] {
+            let (_, stdout, stderr) = run(&root, options);
+            assert_eq!(called_names(&stdout), [expected], "{name} {stderr}");
+        }
+    }
+}
+
+#[test]
 fn constants_are_followed_through_files_left_out() {
     // `Dock` inherits it through a class whose file does not name it. Java
     // takes it before the one that is imported.

@@ -4,8 +4,9 @@
 //! [`Declarations`] holds a file's types, with what they extend and the
 //! methods others can inherit from them, and its fields, with the text that
 //! each `static String` is declared with, the name of the constant it takes it
-//! from, or the parts it is joined from. It holds no syntax tree, so those of a
-//! whole tree can be kept. [`DeclarationIndex`] finds a type by its package and
+//! from, or the parts it is joined from. Of an enum it holds the names that
+//! each constant gives, as [`EnumNames`]. It holds no syntax tree, so those of
+//! a whole tree can be kept. [`DeclarationIndex`] finds a type by its package and
 //! name. [`Sought`] is what a scan looked for in other files: it tells which
 //! files to scan again once more is known, and which of the files left out of
 //! a scan are worth reading.
@@ -36,8 +37,12 @@ const MAX_IMPORT_DOTS: usize = 64;
 pub(crate) const MAX_PATH_BYTES: usize = 512;
 
 /// The body of a type, by its place among those of its file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct BodyIndex(pub(crate) usize);
+
+/// A constant of an enum, by its place among those of the enum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct ConstantIndex(pub(crate) usize);
 
 /// A file of an index, by its place there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -119,6 +124,152 @@ pub(crate) struct TypeBody {
     /// The methods it declares that a subtype can inherit, those of one name
     /// together. [`Declarations::place`] puts them in that order.
     pub(crate) methods: Vec<Inheritable>,
+    /// What an enum that code of other files can name gives that code.
+    pub(crate) enum_names: Option<Box<EnumNames>>,
+}
+
+/// The names that code of another file gets through a constant of an enum.
+///
+/// The scan of the enum's own file works them out, by the rules for an enum
+/// that is read in its own file. It sees no other file, so a name that it
+/// cannot tell the meaning of is kept as it is written.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct EnumNames {
+    /// The names of its constants, in the order of the file.
+    pub(crate) constants: Vec<Box<str>>,
+    /// Whether it may have a constant that is not known, since part of its
+    /// file did not parse.
+    pub(crate) is_partial: bool,
+    /// What its fields and its methods with no parameters give, by name.
+    /// One that is not here is not read.
+    pub(crate) members: HashMap<(Box<str>, MemberKind), EnumMember>,
+}
+
+/// How code asks the constant of an enum for a name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum MemberKind {
+    /// `suite.digest`
+    Field,
+    /// `suite.digest()`
+    Method,
+}
+
+/// What one field or method of an enum gives.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct EnumMember {
+    /// Each different thing that it gives for a constant, in the order of the
+    /// constants. Most enums have many constants that give the same.
+    pub(crate) given: Vec<Given>,
+    /// For each constant, in order, what it gives when the code is known to
+    /// hold that one. `None` where that cannot be told. Empty when it can be
+    /// told for none.
+    pub(crate) by_constant: Vec<Option<GivenIndex>>,
+    /// What it gives for all constants together, when `by_constant` does not
+    /// tell it for each.
+    pub(crate) together: Option<Given>,
+}
+
+/// What an enum gives for a constant, by its place in [`EnumMember::given`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct GivenIndex(pub(crate) usize);
+
+/// The names that an expression gives.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub(crate) struct Given {
+    /// Each with those of `conditions` that it rests on.
+    pub(crate) names: Vec<(GivenName, ConditionSet)>,
+    /// Whether it can give a name that is not among them.
+    pub(crate) is_open: bool,
+    /// The most names and calls between the expression and one of them.
+    pub(crate) hops: usize,
+    /// What reading it rests on that other files can change, at most
+    /// [`ConditionSet::MOST`]. Where one is not so, it can give a name that is
+    /// not among these, and those that rest on it cannot be told.
+    pub(crate) conditions: Vec<Condition>,
+}
+
+/// Some of the conditions of a [`Given`], by their places there.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub(crate) struct ConditionSet(u64);
+
+impl ConditionSet {
+    /// The most conditions that can be told apart.
+    pub(crate) const MOST: usize = 64;
+
+    /// The one at `place`; `None` past [`Self::MOST`].
+    pub(crate) fn only(place: usize) -> Option<Self> {
+        1_u64.checked_shl(u32::try_from(place).ok()?).map(Self)
+    }
+
+    /// Those of both.
+    pub(crate) fn with(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// Whether both have one of them.
+    pub(crate) fn meets(self, other: Self) -> bool {
+        self.0 & other.0 != 0
+    }
+
+    /// Whether `other` has each of them.
+    pub(crate) fn is_within(self, other: Self) -> bool {
+        self.0 & !other.0 == 0
+    }
+}
+
+/// Something that only the scan of the file with the call can check. A place
+/// in it is one that [`Search::shared_place`](crate::search::Search::shared_place)
+/// gives.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum Condition {
+    /// The file assigns no field of this name: the enum's file has one that
+    /// other code can set, and what it is given there may never be used.
+    Unassigned(Box<str>),
+    /// The class `name`, written at `at` in the enum's file, is that of the
+    /// library, and no type of the tree.
+    OfLibrary { name: Box<str>, at: usize },
+    /// The field `path`, written at `at` in the enum's file, is the one that
+    /// the type with the body `of` declares there, or has the same text. A
+    /// supertype in another file could have one that hides it.
+    Field {
+        path: Vec<Box<str>>,
+        at: usize,
+        of: BodyIndex,
+    },
+    /// The type `path`, written at `at` in the enum's file, is the one with
+    /// the body `of` there. A supertype in another file could have one that
+    /// hides it.
+    Type {
+        path: Vec<Box<str>>,
+        at: usize,
+        of: BodyIndex,
+    },
+}
+
+impl Condition {
+    /// The bytes of the names in it.
+    pub(crate) fn size(&self) -> usize {
+        match self {
+            Self::Unassigned(name) | Self::OfLibrary { name, .. } => name.len(),
+            Self::Field { path, .. } | Self::Type { path, .. } => {
+                path.iter().map(|name| name.len()).sum()
+            }
+        }
+    }
+}
+
+/// A name that an expression gives.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum GivenName {
+    Text(Box<str>),
+    /// What a constant holds that other files may declare: its name, name by
+    /// name, and a place in the file where that means the same.
+    Constant {
+        path: Vec<Box<str>>,
+        at: usize,
+        /// Whether the file with the enum assigns a field of its name.
+        is_assigned: bool,
+    },
 }
 
 impl TypeBody {
@@ -203,6 +354,8 @@ pub(crate) enum FieldValue {
     Name(Vec<Box<str>>),
     /// What a `static String` is joined from with `+`, in order.
     Joined(Vec<Part>),
+    /// A constant of an enum.
+    Constant(ConstantIndex),
     /// Anything else.
     Other,
 }
@@ -315,6 +468,15 @@ impl Declarations {
         }
     }
 
+    /// Sets what each enum gives code of other files.
+    pub(crate) fn set_enum_names(&mut self, names: Vec<(BodyIndex, EnumNames)>) {
+        for (index, names) in names {
+            if let Some(body) = self.bodies.get_mut(index.0) {
+                body.enum_names = Some(Box::new(names));
+            }
+        }
+    }
+
     pub(crate) fn body(&self, index: BodyIndex) -> Option<&TypeBody> {
         self.bodies.get(index.0)
     }
@@ -359,7 +521,7 @@ type TopTypes = HashMap<Box<str>, Vec<(FileIndex, BodyIndex)>>;
 
 /// The [`Declarations`] of the files of a tree.
 ///
-/// [`Analyzer::rescan`] reads a constant of another file from it. The
+/// [`Analyzer::rescan`] reads the constants and enums of other files from it. The
 /// default holds none.
 ///
 /// [`Analyzer::rescan`]: crate::Analyzer::rescan

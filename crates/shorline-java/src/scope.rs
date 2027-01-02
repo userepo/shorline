@@ -40,7 +40,7 @@ use crate::search::{Answer, Nearest, Search, Sources};
 use again::Repeats;
 use callers::{Calls, Known, argument_count, parameter_types};
 use enums::EnumDecl;
-pub(crate) use enums::{PassedFor, Passing};
+pub(crate) use enums::{PassedFor, Passing, SharedEnum};
 
 /// The most type names before the field in a path such as
 /// `Outer.Inner.FIELD`. Real paths are short; the bound keeps the work
@@ -357,6 +357,11 @@ impl<'tree> Method<'tree> {
     /// The node id of its body.
     pub(crate) fn body_id(&self) -> Option<usize> {
         self.body.map(|body| body.id())
+    }
+
+    /// How many bytes its body takes up.
+    pub(crate) fn size(&self) -> usize {
+        self.body.map_or(0, |body| body.byte_range().len())
     }
 
     /// What each `return` of the method gives, in the order of the file.
@@ -804,15 +809,15 @@ impl<'tree> Names<'tree> {
                     if node.kind() == "enum_constant"
                         && let Some(body) = up(1).and_then(|frame| frame.body)
                     {
+                        let declared = self.enums.entry(body).or_default();
                         let field = Field {
                             is_private: false,
                             may_change: false,
-                            value: FieldValue::Other,
+                            value: FieldValue::Constant(declared.add(node)),
                             variable: Some(VariableIndex(self.variables.len())),
                         };
                         self.declarations
                             .add_field(body, &text(name, source), field);
-                        self.enums.entry(body).or_default().add(node);
                         self.constant_homes.insert(node.id(), (body, node));
                         self.enum_words.insert(text(name, source));
                         if let Some(TypeContext::Body(of)) = up(1).map(|frame| frame.context)
@@ -2976,7 +2981,7 @@ pub(crate) fn path_parts(path: Node<'_>, source: &[u8]) -> Option<(Vec<String>, 
 }
 
 /// The plain name or path of names that `node` is, name by name.
-fn written_name(node: Node<'_>, source: &[u8]) -> Option<Vec<Box<str>>> {
+pub(crate) fn written_name(node: Node<'_>, source: &[u8]) -> Option<Vec<Box<str>>> {
     if node.kind() == "identifier" {
         return Some(vec![text(node, source).into()]);
     }

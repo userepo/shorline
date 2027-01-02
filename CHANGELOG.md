@@ -21,6 +21,7 @@ comment, on the line that closes it, fails: put it on a line of its own.
 - **Constants of Android's `KeyProperties`:** `KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_RSA, "AndroidKeyStore")` was `unknown`. Shorline now knows the values of the class `android.security.keystore.KeyProperties`, and the call is RSA. They count only where the code names that class, by an import or in full.
 - **Names joined with `+`:** `Cipher.getInstance(KEY + "/" + MODE + "/NoPadding")` was `unknown`. Shorline now reads it when every part is a string literal or a name that can hold only one text. A constant of the same file that is a part of such a name, as `KEY = "AES"`, is then no longer listed on its own if the entry for the call shows its algorithm.
 - **Changeable fields of other files:** a call that takes `Hashes.MD5` was `unknown` when another file declares `public static String MD5 = "MD5";`. MD5 is now a default there. It is not plain, since any code can change a field that is not `final`.
+- **Enums of other files:** `MessageDigest.getInstance(suite.digest())` was `unknown` when another file declares the enum of `suite`. Shorline now reads `x.field`, `x.method()` and `x.name()` there as it does for an enum of the same file: the call gets the name of each constant that `x` can hold.
 - **Gates and baselines:** a call that was `unknown` can now be an alert, and fail a build with `--fail-on` that passed before. To a baseline from 0.4 it is a new use. Look at what the gate reports, then write the baseline again.
 
 ## 0.4.0

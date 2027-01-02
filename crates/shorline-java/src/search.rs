@@ -30,10 +30,11 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
-use crate::analyzer::{MAX_NAME_BYTES, MAX_VALUE_HOPS};
+use crate::analyzer::{MAX_NAME_BYTES, MAX_VALUE_HOPS, MAX_VALUES, name_in};
 use crate::declarations::{
-    BodyIndex, DeclarationIndex, Declarations, FieldValue, FileIndex, ImportKind, Inheritable,
-    MAX_PATH_BYTES, Part, Sought, TypeBody,
+    BodyIndex, Condition, ConditionSet, ConstantIndex, DeclarationIndex, Declarations, FieldValue,
+    FileIndex, Given, GivenName, ImportKind, Inheritable, MAX_PATH_BYTES, MemberKind, Part, Sought,
+    TypeBody,
 };
 use crate::scope::VariableIndex;
 
@@ -72,14 +73,22 @@ const BASE_STEPS: usize = 1_000;
 /// first takes a step or two.
 const BYTES_PER_STEP: usize = 2;
 
+/// The steps that each byte of a file allows for working out what its enums
+/// give. Each of their methods is read for each constant, so there are more
+/// reads than in the rest of the file. A constant of a real enum takes about 30
+/// bytes, and a method read for it about 10 steps.
+const ENUM_STEPS_PER_BYTE: usize = 2;
+
 /// Where the values of a name may come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Sources {
     /// All the search finds in the tree, and what the calls in the file pass
     /// to a parameter.
     All,
+    /// The same without enums of other files. Only a whole file is read so.
+    NoFarEnums,
     /// The same without texts joined with `+`, constants of libraries, and
-    /// fields of other files that can change.
+    /// fields of other files that can change too.
     Plain,
     /// Only what the file itself declares around the name.
     Near,
@@ -91,6 +100,18 @@ pub(crate) enum Steps {
     Enough,
     /// From there on, each name was read as its own file alone shows it.
     RanOut,
+}
+
+/// How far a search sees.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    /// All files of the index. A supertype that none of them declares is
+    /// passed over.
+    Tree,
+    /// The file itself. A supertype in another file could declare what a name
+    /// means. An answer that holds only if none does is noted for
+    /// [`Search::take_assumed`], or is not sure.
+    File,
 }
 
 /// What a search says.
@@ -159,7 +180,7 @@ pub(crate) struct Nearest {
 }
 
 /// The file a type is declared in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum FileRef {
     /// The file being scanned.
     Own,
@@ -176,7 +197,7 @@ enum Private {
 }
 
 /// A type of the tree.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 struct TypeRef {
     file: FileRef,
     body: BodyIndex,
@@ -186,6 +207,31 @@ impl TypeRef {
     /// Whether a library declares it, and no file of the tree.
     fn is_of_library(&self) -> bool {
         matches!(self.file, FileRef::Library(_))
+    }
+}
+
+/// An enum that other files declare: each that its name could mean, as where
+/// two modules hold a copy of one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FarEnum(Vec<TypeRef>);
+
+/// The names that code gets through a constant of a [`FarEnum`].
+#[derive(Debug, Clone, Default)]
+pub(crate) struct FarNames {
+    pub(crate) texts: Vec<String>,
+    /// Whether it can give a name that is not among `texts`.
+    pub(crate) is_open: bool,
+    /// The most names and calls that it takes to get to one of them.
+    pub(crate) hops: usize,
+}
+
+impl FarNames {
+    /// Whether `other` has the same names, in any order.
+    fn gives_same(&self, other: &Self) -> bool {
+        // Neither has a name twice, or many.
+        self.is_open == other.is_open
+            && self.texts.len() == other.texts.len()
+            && self.texts.iter().all(|text| other.texts.contains(text))
     }
 }
 
@@ -221,11 +267,18 @@ enum FieldRef {
 
 /// Every declaration a name could mean.
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is another way to fall short, and any can go with any other"
+)]
 struct Candidates<T> {
     found: Vec<T>,
     /// Whether the name could also mean a declaration that is not in the
     /// tree.
     is_unseen: bool,
+    /// Whether a supertype that is not in the file could declare one too, in
+    /// a search that sees one file alone.
+    is_assumed: bool,
     /// Of a field or a supertype: whether a type outside the tree was passed
     /// over that could declare one too. That is a supertype, or a type whose
     /// `static` members are all imported.
@@ -239,6 +292,7 @@ impl<T> Default for Candidates<T> {
         Self {
             found: Vec::new(),
             is_unseen: false,
+            is_assumed: false,
             has_outside: false,
             is_cut: false,
         }
@@ -274,6 +328,7 @@ impl<T: Copy + PartialEq> Candidates<T> {
             self.add(*candidate);
         }
         self.is_unseen |= other.is_unseen;
+        self.is_assumed |= other.is_assumed;
         self.has_outside |= other.has_outside;
         self.is_cut |= other.is_cut;
     }
@@ -306,6 +361,9 @@ pub(crate) struct Search<'files> {
     most_steps: usize,
     /// Whether it reads the texts that [`Sources::Plain`] lacks.
     reads_all: bool,
+    /// Whether it reads names through enums of other files.
+    reads_enums: bool,
+    reach: Reach,
     /// What was found so far. Each use borrows it for one step, never
     /// across another search.
     state: RefCell<State>,
@@ -347,6 +405,8 @@ impl FoundFields {
 
 #[derive(Debug, Default)]
 struct State {
+    /// What [`Search::take_assumed`] gives next.
+    assumed: Vec<Condition>,
     /// No search for a type asks for these, so what one finds is whole.
     fields: HashMap<WrittenField, Rc<FoundFields>>,
     types: HashMap<(Box<str>, Place), Rc<Candidates<TypeRef>>>,
@@ -365,7 +425,20 @@ struct State {
     early_ends: usize,
     /// The steps taken, of [`Search::most_steps`].
     steps: usize,
+    /// What was asked of enums of other files, and the names each gave.
+    far: HashMap<AskedFar, Option<FarNames>>,
     sought: Sought,
+}
+
+/// What code asks of an enum of another file.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct AskedFar {
+    of: TypeRef,
+    /// The constants that it can hold, in the order of the enum. `None` for
+    /// all.
+    held: Option<Vec<ConstantIndex>>,
+    member: Box<str>,
+    kind: MemberKind,
 }
 
 impl State {
@@ -394,14 +467,92 @@ impl<'files> Search<'files> {
             libraries,
             own_index: index.file_at(&own.path),
             most_steps: BASE_STEPS.saturating_add(size / BYTES_PER_STEP),
-            reads_all: sources == Sources::All,
+            reads_all: matches!(sources, Sources::All | Sources::NoFarEnums),
+            reads_enums: sources == Sources::All,
+            reach: Reach::Tree,
             state: RefCell::default(),
+        }
+    }
+
+    /// The search for a file of `size` bytes that declares `own`, as far as
+    /// what it finds is so whatever other files declare. `nothing` is an index
+    /// with no files.
+    pub(crate) fn within(
+        own: &'files Declarations,
+        nothing: &'files DeclarationIndex,
+        size: usize,
+    ) -> Self {
+        Self {
+            most_steps: BASE_STEPS.saturating_add(size.saturating_mul(ENUM_STEPS_PER_BYTE)),
+            reach: Reach::File,
+            ..Self::new(own, nothing, nothing, size, Sources::All)
+        }
+    }
+
+    /// Whether others of `supertypes` may be in files that the search does not
+    /// see.
+    fn is_short(&self, supertypes: &Candidates<TypeRef>) -> bool {
+        self.reach == Reach::File && supertypes.has_outside
+    }
+
+    /// Notes that an answer rests on `condition`.
+    fn assume(&self, condition: impl FnOnce() -> Condition) {
+        let mut state = self.state.borrow_mut();
+        // One more than can be told apart shows that there are too many.
+        if state.assumed.len() > ConditionSet::MOST {
+            return;
+        }
+        let condition = condition();
+        if !state.assumed.contains(&condition) {
+            state.assumed.push(condition);
+        }
+    }
+
+    /// Notes what `answer` rests on, which `found` gives for the field `name`
+    /// of `types`, or of none for a plain name. It is written at `place`.
+    fn assume_field(
+        &self,
+        found: &FoundFields,
+        answer: &Answer<Meant>,
+        types: &[String],
+        name: &str,
+        place: usize,
+    ) {
+        if found.all.is_assumed
+            && matches!(answer, Answer::Sure(_))
+            && let [FieldRef::Of(ty)] = found.all.found.as_slice()
+        {
+            let at = self.shared_place(types, place);
+            let path = types.iter().map(String::as_str).chain([name]);
+            self.assume(|| Condition::Field {
+                path: path.map(Box::from).collect(),
+                at,
+                of: ty.body,
+            });
         }
     }
 
     /// Whether it reads the texts that [`Sources::Plain`] lacks.
     pub(crate) fn reads_all(&self) -> bool {
         self.reads_all
+    }
+
+    /// A place in this file where `path`, the name of a type or a field, means
+    /// what it means at `place`. All places of one type body share one, unless
+    /// a type declared inside a method makes a difference.
+    pub(crate) fn shared_place<S: AsRef<str>>(&self, path: &[S], place: usize) -> usize {
+        let is_local = |name: &S| self.own.locals_called(name.as_ref()) > 0;
+        if path.iter().any(is_local) {
+            return place;
+        }
+        let body = self.place(place).body;
+        body.and_then(|body| self.own.body(body))
+            .map_or(place, |body| body.range.start)
+    }
+
+    /// Whether it reads names through enums of other files.
+    pub(crate) fn reads_enums(&self) -> bool {
+        self.reads_enums
     }
 
     /// Whether the steps were enough so far.
@@ -420,7 +571,7 @@ impl<'files> Search<'files> {
     }
 
     /// Counts `steps` more. Whether there are too many.
-    fn is_spent_by(&self, steps: usize) -> bool {
+    pub(crate) fn is_spent_by(&self, steps: usize) -> bool {
         let mut state = self.state.borrow_mut();
         state.steps = state.steps.saturating_add(steps);
         state.steps > self.most_steps
@@ -449,7 +600,9 @@ impl<'files> Search<'files> {
         nearest: Option<Nearest>,
     ) -> Answer<Meant> {
         let found = self.fields_named(name, self.place(place), nearest);
-        self.unless_spent(self.read(name, &found))
+        let answer = self.read(name, &found);
+        self.assume_field(&found, &answer, &[], name, place);
+        self.unless_spent(answer)
     }
 
     /// What `types.name`, written at `place`, is read as, with `types` the
@@ -463,7 +616,11 @@ impl<'files> Search<'files> {
         nearest: Option<Nearest>,
     ) -> Answer<Meant> {
         let answer = match self.fields_at(types, name, self.place(place), nearest) {
-            Some(found) => self.read(name, &found),
+            Some(found) => {
+                let answer = self.read(name, &found);
+                self.assume_field(&found, &answer, types, name, place);
+                answer
+            }
             None => Answer::Unsure,
         };
         self.unless_spent(answer)
@@ -478,6 +635,7 @@ impl<'files> Search<'files> {
             let file = place.file;
             self.inherited_fields(TypeRef { file, body }, name, &mut all);
         }
+        all.is_unseen |= all.is_assumed;
         self.unless_spent(self.read(name, &FoundFields::new(all)))
     }
 
@@ -507,7 +665,7 @@ impl<'files> Search<'files> {
             return Answer::Cut;
         }
         self.unless_spent(match types.found.as_slice() {
-            [only] if !types.is_unseen && only.file == FileRef::Own => {
+            [only] if !types.is_unseen && !types.is_assumed && only.file == FileRef::Own => {
                 let body = self.own.body(only.body);
                 body.map(|body| body.range.clone()).into()
             }
@@ -519,6 +677,28 @@ impl<'files> Search<'files> {
     /// `place`, is sure to mean.
     pub(crate) fn own_class(&self, path: &[Box<str>], place: usize) -> Option<BodyIndex> {
         let types = self.types_at(path, self.place(place));
+        self.only_own(&types).filter(|_| !types.is_assumed)
+    }
+
+    /// The same, also for one that a supertype in another file could hide.
+    /// That is noted for [`Self::take_assumed`], so what comes of it must not
+    /// be kept for a later read.
+    pub(crate) fn assumed_class(&self, path: &[Box<str>], place: usize) -> Option<BodyIndex> {
+        let types = self.types_at(path, self.place(place));
+        let of = self.only_own(&types)?;
+        if types.is_assumed {
+            let at = self.shared_place(path, place);
+            self.assume(|| Condition::Type {
+                path: path.to_vec(),
+                at,
+                of,
+            });
+        }
+        Some(of)
+    }
+
+    /// The body of the one type of `types`, when this file declares it.
+    fn only_own(&self, types: &Candidates<TypeRef>) -> Option<BodyIndex> {
         let is_whole = !types.is_cut && !types.is_unseen && !self.is_spent_by(0);
         match types.found.as_slice() {
             [only] if is_whole && only.file == FileRef::Own => Some(only.body),
@@ -534,7 +714,18 @@ impl<'files> Search<'files> {
         place: usize,
         nearest: Option<Nearest>,
     ) -> bool {
-        let place = self.place(place);
+        let is_of_library = self.is_library_type_at(name, self.place(place), nearest);
+        if is_of_library && self.reach == Reach::File {
+            let at = self.shared_place(&[name], place);
+            self.assume(|| Condition::OfLibrary {
+                name: name.into(),
+                at,
+            });
+        }
+        is_of_library
+    }
+
+    fn is_library_type_at(&self, name: &str, place: Place, nearest: Option<Nearest>) -> bool {
         let variables = &self.fields_named(name, place, nearest).all;
         let types = self.types_named(name, place);
         variables.found.is_empty()
@@ -542,6 +733,13 @@ impl<'files> Search<'files> {
             && !variables.is_cut
             && !types.is_cut
             && !self.is_spent_by(0)
+    }
+
+    /// What the answers since the last call of this rest on, which a search
+    /// that sees one file cannot check. There are more than
+    /// [`ConditionSet::MOST`] where not all are kept.
+    pub(crate) fn take_assumed(&self) -> Vec<Condition> {
+        std::mem::take(&mut self.state.borrow_mut().assumed)
     }
 
     /// Whether `path`, written at `place` before a dot, is the name of a type
@@ -572,6 +770,7 @@ impl<'files> Search<'files> {
         let supertypes = self.supertypes(TypeRef { file, body });
         supertypes.is_cut
             || supertypes.is_unseen
+            || self.is_short(&supertypes)
             || supertypes.found.iter().any(|ty| {
                 let methods = self
                     .body(*ty)
@@ -582,17 +781,290 @@ impl<'files> Search<'files> {
             || self.is_spent_by(0)
     }
 
+    /// The enum that `path`, a type written at `place`, is sure to mean, when
+    /// other files declare it.
+    pub(crate) fn far_enum(&self, path: &[Box<str>], place: usize) -> Option<FarEnum> {
+        let types = self.types_at(path, self.place(place));
+        if types.is_cut || types.is_unseen {
+            return None;
+        }
+        self.far_enum_of(types.found)
+    }
+
+    /// The enum whose constant `types.name`, written at `place`, is sure to
+    /// mean, when other files declare it. `types` and `nearest` are as in
+    /// [`Self::field_of`], with no types for a plain name.
+    pub(crate) fn far_constant(
+        &self,
+        types: &[String],
+        name: &str,
+        place: usize,
+        nearest: Option<Nearest>,
+    ) -> Option<FarEnum> {
+        let place = self.place(place);
+        let fields = if types.is_empty() {
+            self.fields_named(name, place, nearest)
+        } else {
+            self.fields_at(types, name, place, nearest)?
+        };
+        if fields.all.is_cut || fields.all.is_unseen {
+            return None;
+        }
+        let mut of = Vec::with_capacity(fields.all.found.len());
+        for field in &fields.all.found {
+            let FieldRef::Of(ty) = field else {
+                return None;
+            };
+            self.constant_index(*ty, name)?;
+            of.push(*ty);
+        }
+        self.far_enum_of(of)
+    }
+
+    fn far_enum_of(&self, mut types: Vec<TypeRef>) -> Option<FarEnum> {
+        let is_far_enum = |ty: &TypeRef| {
+            matches!(ty.file, FileRef::Other(_))
+                && self.body(*ty).is_some_and(|body| body.enum_names.is_some())
+        };
+        let is_one =
+            !types.is_empty() && !self.is_spent_by(types.len()) && types.iter().all(is_far_enum);
+        types.sort_unstable();
+        is_one.then_some(FarEnum(types))
+    }
+
+    /// The constant `name` of the enum `ty`.
+    fn constant_index(&self, ty: TypeRef, name: &str) -> Option<ConstantIndex> {
+        match self.body(ty)?.fields.get(name)?.value {
+            FieldValue::Constant(index) => Some(index),
+            _ => None,
+        }
+    }
+
+    /// The names that `member` of `of` gives for the constants `held`, or for
+    /// all of them when that is `None`. `None` where that cannot be told, or
+    /// two files that declare the enum give other names. `assigns` tells
+    /// whether this file assigns any field of a name, the same each time: what
+    /// was asked before is not worked out again.
+    pub(crate) fn far_names(
+        &self,
+        of: &FarEnum,
+        held: Option<&[String]>,
+        member: &str,
+        kind: MemberKind,
+        assigns: &dyn Fn(&str) -> bool,
+    ) -> Option<FarNames> {
+        let mut each =
+            of.0.iter()
+                .map(|ty| self.names_of(*ty, held, member, kind, assigns));
+        let mut first = each.next()??;
+        for other in each {
+            let other = other.filter(|other| first.gives_same(other))?;
+            first.hops = first.hops.max(other.hops);
+        }
+        (!self.is_spent_by(0)).then_some(first)
+    }
+
+    /// The same for the one enum `ty`.
+    fn names_of(
+        &self,
+        ty: TypeRef,
+        held: Option<&[String]>,
+        member: &str,
+        kind: MemberKind,
+        assigns: &dyn Fn(&str) -> bool,
+    ) -> Option<FarNames> {
+        let held = match held {
+            Some(held) => {
+                let held = held.iter().map(|name| self.constant_index(ty, name));
+                let mut held = held.collect::<Option<Vec<_>>>()?;
+                held.sort_unstable();
+                Some(held)
+            }
+            None => None,
+        };
+        if self.is_spent_by(held.as_ref().map_or(1, Vec::len)) {
+            return None;
+        }
+        let asked = AskedFar {
+            of: ty,
+            held,
+            member: member.into(),
+            kind,
+        };
+        if let Some(known) = self.state.borrow().far.get(&asked) {
+            return known.clone();
+        }
+        let names = self.find_names(&asked, assigns);
+        self.state.borrow_mut().far.insert(asked, names.clone());
+        names
+    }
+
+    /// The search behind [`Self::names_of`].
+    fn find_names(&self, asked: &AskedFar, assigns: &dyn Fn(&str) -> bool) -> Option<FarNames> {
+        let known = self.body(asked.of)?.enum_names.as_deref()?;
+        let mut names = FarNames {
+            is_open: known.is_partial,
+            ..FarNames::default()
+        };
+        if asked.kind == MemberKind::Method && *asked.member == *"name" {
+            // One more than a call can have shows that there are too many.
+            let most = MAX_VALUES.saturating_add(1);
+            let constants: Vec<_> = match &asked.held {
+                Some(held) => {
+                    let held = held.iter().take(most);
+                    held.filter_map(|one| known.constants.get(one.0)).collect()
+                }
+                None => known.constants.iter().take(most).collect(),
+            };
+            names.texts = constants.into_iter().map(ToString::to_string).collect();
+            return Some(names);
+        }
+        let member = known.members.get(&(asked.member.clone(), asked.kind))?;
+        let all = known.constants.len();
+        let given: Vec<&Given> = match &asked.held {
+            None if all == 0 || member.together.is_none() => member.given.iter().collect(),
+            None => vec![member.together.as_ref()?],
+            Some(held) => {
+                let each = held.iter().map(|one| *member.by_constant.get(one.0)?);
+                match each.collect::<Option<Vec<_>>>() {
+                    Some(each) => {
+                        let mut seen = HashSet::new();
+                        let new = each.into_iter().filter(|one| seen.insert(*one));
+                        new.filter_map(|one| member.given.get(one.0)).collect()
+                    }
+                    None if held.len() == all => vec![member.together.as_ref()?],
+                    None => return None,
+                }
+            }
+        };
+        for given in given {
+            if self.is_spent() {
+                return None;
+            }
+            self.add_given(given, asked.of.file, assigns, &mut names)?;
+        }
+        Some(names)
+    }
+
+    /// Adds to `names` those that `given`, of the file `file`, gives. `None`
+    /// when there are more than a call can have.
+    fn add_given(
+        &self,
+        given: &Given,
+        file: FileRef,
+        assigns: &dyn Fn(&str) -> bool,
+        names: &mut FarNames,
+    ) -> Option<()> {
+        let mut unmet = ConditionSet::default();
+        for (place, condition) in given.conditions.iter().enumerate() {
+            let is_met = self.is_met(condition, file, assigns);
+            if self.is_spent() {
+                return None;
+            }
+            if !is_met {
+                unmet = unmet.with(ConditionSet::only(place)?);
+                names.is_open = true;
+            }
+        }
+        names.is_open |= given.is_open;
+        names.hops = names.hops.max(given.hops);
+        for (name, rests_on) in &given.names {
+            if self.is_spent() {
+                return None;
+            }
+            if rests_on.meets(unmet) {
+                continue;
+            }
+            let text = match name {
+                GivenName::Text(text) => text.to_string(),
+                GivenName::Constant {
+                    path,
+                    at,
+                    is_assigned,
+                } => {
+                    let place = self.place_in(file, *at);
+                    // An assignment could give the field another text before
+                    // the enum reads it.
+                    let may_differ =
+                        || *is_assigned || path.last().is_none_or(|name| assigns(name));
+                    let constant = self
+                        .text_at(path, place)
+                        .filter(|constant| name_in(&constant.text).is_some())
+                        .filter(|constant| !constant.may_change || !may_differ());
+                    let Some(constant) = constant else {
+                        names.is_open = true;
+                        continue;
+                    };
+                    names.is_open |= constant.may_change;
+                    let hops = given.hops.saturating_add(constant.hops);
+                    // Nothing is followed from a text written out, but from
+                    // here on, names are.
+                    let hops = hops.saturating_add(1);
+                    names.hops = names.hops.max(hops);
+                    constant.text.trim().to_owned()
+                }
+            };
+            if !names.texts.contains(&text) {
+                names.texts.push(text);
+            }
+            if names.texts.len() > MAX_VALUES {
+                return None;
+            }
+        }
+        Some(())
+    }
+
+    /// Whether `condition`, of the file `file`, is so. `assigns` is as in
+    /// [`Self::far_names`].
+    fn is_met(&self, condition: &Condition, file: FileRef, assigns: &dyn Fn(&str) -> bool) -> bool {
+        match condition {
+            Condition::Unassigned(field) => !assigns(field),
+            Condition::OfLibrary { name, at } => {
+                self.is_library_type_at(name, self.place_in(file, *at), None)
+            }
+            Condition::Field { path, at, of } => {
+                let only = FieldRef::Of(TypeRef { file, body: *of });
+                let found = self.fields_written(path, self.place_in(file, *at));
+                let (Some(name), Some(found)) = (path.last(), found) else {
+                    return false;
+                };
+                let all = &found.all;
+                // Others make no difference where each holds the same text.
+                let is_same = || {
+                    self.one_text(name, all)
+                        .is_some_and(|text| text.is_exact && !text.may_change)
+                };
+                !all.is_cut
+                    && !all.is_unseen
+                    && all.found.contains(&only)
+                    && (all.found.len() == 1 || is_same())
+            }
+            Condition::Type { path, at, of } => {
+                let types = self.types_at(path, self.place_in(file, *at));
+                let only = [TypeRef { file, body: *of }];
+                !types.is_cut && !types.is_unseen && types.found == only
+            }
+        }
+    }
+
     /// A place of the file being scanned.
     fn place(&self, at: usize) -> Place {
-        let mut around = self.own.last_body_before(at);
-        while let Some(body) = around.and_then(|index| self.own.body(index)) {
+        self.place_in(FileRef::Own, at)
+    }
+
+    /// A place of `file`.
+    fn place_in(&self, file: FileRef, at: usize) -> Place {
+        let declared = self.file(file);
+        let body_at = |index| declared.and_then(|declared| declared.body(index));
+        let mut around = declared.and_then(|declared| declared.last_body_before(at));
+        while let Some(body) = around.and_then(body_at) {
             if self.is_spent() || body.range.contains(&at) {
                 break;
             }
             around = body.around;
         }
         Place {
-            file: FileRef::Own,
+            file,
             body: around,
             at,
         }
@@ -649,7 +1121,9 @@ impl<'files> Search<'files> {
 
     /// The same for a search that no limit cut short.
     fn read_whole(&self, name: &str, fields: &Candidates<FieldRef>) -> Option<Meant> {
-        if fields.is_unseen {
+        // Of a local, nothing tells another file that no supertype hides it.
+        let is_told = matches!(fields.found.as_slice(), [FieldRef::Of(_)]);
+        if fields.is_unseen || fields.is_assumed && !is_told {
             return None;
         }
         if let [only] = fields.found.as_slice()
@@ -703,7 +1177,7 @@ impl<'files> Search<'files> {
     /// names it takes to get to it. Spaces at the ends do not count: no name
     /// of an algorithm has any.
     fn one_text(&self, name: &str, fields: &Candidates<FieldRef>) -> Option<Constant> {
-        if fields.is_unseen || fields.is_cut {
+        if fields.is_unseen || fields.is_assumed || fields.is_cut {
             return None;
         }
         let mut one: Option<Constant> = None;
@@ -747,7 +1221,7 @@ impl<'files> Search<'files> {
                 });
             }
             FieldValue::Name(_) | FieldValue::Joined(_) => {}
-            FieldValue::Other => return None,
+            FieldValue::Constant(_) | FieldValue::Other => return None,
         }
         let key = (ty, Box::from(name));
         let (depth, cut_before) = {
@@ -773,7 +1247,7 @@ impl<'files> Search<'files> {
         let given = match &field.value {
             FieldValue::Name(path) => self.text_at(path, place),
             FieldValue::Joined(parts) => self.joined_text(parts, place),
-            FieldValue::Text(_) | FieldValue::Other => None,
+            FieldValue::Text(_) | FieldValue::Constant(_) | FieldValue::Other => None,
         };
         let text = given.map(|constant| Constant {
             hops: constant.hops.saturating_add(1),
@@ -823,17 +1297,21 @@ impl<'files> Search<'files> {
 
     /// The text of the constant that `path` names where it is written.
     fn text_at(&self, path: &[Box<str>], place: Place) -> Option<Constant> {
-        let (name, types) = path.split_last()?;
-        let fields = if types.is_empty() {
-            self.fields_named(name, place, None)
-        } else {
-            self.fields_at(types, name, place, None)?
-        };
-        let text = self.one_text(name, &fields.all);
+        let name = path.last()?;
+        let text = self.one_text(name, &self.fields_written(path, place)?.all);
         if text.is_none() {
             self.seek_field(name);
         }
         text
+    }
+
+    /// Every field that `path` could mean where it is written, as
+    /// [`Self::fields_at`] gives them.
+    fn fields_written(&self, path: &[Box<str>], place: Place) -> Option<Rc<FoundFields>> {
+        match path.split_last()? {
+            (name, []) => Some(self.fields_named(name, place, None)),
+            (name, types) => self.fields_at(types, name, place, None),
+        }
     }
 
     /// Every field `types.name` could mean; `None` when the first of `types`
@@ -867,6 +1345,7 @@ impl<'files> Search<'files> {
             let mut all = Candidates {
                 found: Vec::new(),
                 is_unseen: types.is_unseen,
+                is_assumed: types.is_assumed || variables.is_assumed,
                 has_outside: types.has_outside,
                 is_cut: types.is_cut || variables.is_cut,
             };
@@ -957,6 +1436,7 @@ impl<'files> Search<'files> {
                     };
                     let types = self.types_in_full(of, place.file);
                     all.is_cut |= types.is_cut;
+                    all.is_assumed |= types.is_assumed;
                     let mut is_seen = false;
                     for ty in &types.found {
                         is_seen |= self.member_fields(*ty, name, place.file, &mut all);
@@ -969,6 +1449,7 @@ impl<'files> Search<'files> {
                 ImportKind::StaticOnDemand => {
                     let types = self.types_in_full(&import.path, place.file);
                     all.is_cut |= types.is_cut;
+                    all.is_assumed |= types.is_assumed;
                     // Not every field of a library's class is known.
                     all.has_outside |= types.found.iter().all(TypeRef::is_of_library);
                     for ty in &types.found {
@@ -1019,6 +1500,7 @@ impl<'files> Search<'files> {
         let supertypes = self.supertypes(ty);
         all.is_cut |= supertypes.is_cut;
         all.is_unseen |= supertypes.is_unseen;
+        all.is_assumed |= self.is_short(&supertypes);
         all.has_outside |= supertypes.has_outside;
         if self.is_spent_by(supertypes.found.len()) {
             return false;
@@ -1048,6 +1530,7 @@ impl<'files> Search<'files> {
             // The first name is that of a package.
             let mut all = self.types_in_full(&full, place.file);
             all.is_cut |= types.is_cut;
+            all.is_assumed |= types.is_assumed;
             return all;
         }
         self.nested((*types).clone(), rest.iter().map(AsRef::as_ref), place.file)
@@ -1068,6 +1551,7 @@ impl<'files> Search<'files> {
             let mut inner = Candidates {
                 found: Vec::new(),
                 is_unseen: types.is_unseen,
+                is_assumed: types.is_assumed,
                 has_outside: types.has_outside,
                 is_cut: types.is_cut,
             };
@@ -1248,6 +1732,7 @@ impl<'files> Search<'files> {
                     }
                     let types = self.types_in_full(&import.path, place.file);
                     all.is_cut |= types.is_cut;
+                    all.is_assumed |= types.is_assumed;
                     for ty in &types.found {
                         self.member_types(*ty, name, place.file, &mut all);
                     }
@@ -1303,6 +1788,7 @@ impl<'files> Search<'files> {
         let supertypes = self.supertypes(ty);
         all.is_cut |= supertypes.is_cut;
         all.is_unseen |= supertypes.is_unseen;
+        all.is_assumed |= self.is_short(&supertypes);
         if self.is_spent_by(supertypes.found.len()) {
             return false;
         }
@@ -1386,7 +1872,7 @@ impl<'files> Search<'files> {
                     // that of a library.
                     let mut found = types.found;
                     found.retain(|ty| !ty.is_of_library());
-                    all.has_outside |= types.is_unseen || found.is_empty();
+                    all.has_outside |= types.is_unseen || types.is_assumed || found.is_empty();
                     if types.is_unseen {
                         continue;
                     }
