@@ -15,11 +15,11 @@ use tree_sitter::Node;
 
 use super::callers::{ConstructorIndex, Holder, argument_count};
 use super::{
-    Method, MethodIndex, Resolved, TypeIndex, VariableIndex, VariableKind, is_of_another,
-    type_names,
+    Method, MethodIndex, Names, Resolved, TypeIndex, VariableIndex, VariableKind, is_of_another,
+    qualified_name, type_names,
 };
 use crate::analyzer::{MAX_VALUE_HOPS, argument, declared_type};
-use crate::declarations::BodyIndex;
+use crate::declarations::{BodyIndex, ConstantIndex, Declarations, MemberKind};
 use crate::search::Search;
 
 /// An enum the file declares.
@@ -33,10 +33,13 @@ pub(super) struct EnumDecl<'tree> {
 }
 
 impl<'tree> EnumDecl<'tree> {
-    /// Adds the constant `constant`, an `enum_constant`.
-    pub(super) fn add(&mut self, constant: Node<'tree>) {
+    /// Adds the constant `constant`, an `enum_constant`. Gives its place among
+    /// the constants.
+    pub(super) fn add(&mut self, constant: Node<'tree>) -> ConstantIndex {
         self.has_bodies |= constant.child_by_field_name("body").is_some();
+        let index = ConstantIndex(self.constants.len());
         self.constants.push(constant);
+        index
     }
 }
 
@@ -115,7 +118,100 @@ pub(super) struct Known<'tree> {
     given_by_look: RefCell<HashMap<(Option<ConstructorIndex>, usize), bool>>,
 }
 
+/// An enum of the file that code of other files can name.
+#[derive(Debug)]
+pub(crate) struct SharedEnum {
+    pub(crate) home: BodyIndex,
+    /// Its fields and its methods with no parameters that are not `private`
+    /// and give a `String`, in the order of the file, methods first. None
+    /// when a constant has a body of its own.
+    pub(crate) members: Vec<(Box<str>, MemberKind)>,
+}
+
+impl Names<'_> {
+    /// The enums that code of other files can name, in the order of the file.
+    /// `declarations` are those of this file.
+    pub(crate) fn shared_enums(
+        &self,
+        declarations: &Declarations,
+        source: &[u8],
+    ) -> Vec<SharedEnum> {
+        let is_shared = |home: &BodyIndex| {
+            let body = declarations.body(*home);
+            body.is_some_and(|body| body.is_reachable && !body.is_private)
+        };
+        let mut methods: HashMap<BodyIndex, Vec<(Box<str>, MemberKind)>> = HashMap::new();
+        let is_string = |ty| {
+            let written = qualified_name(ty, source);
+            matches!(&*written, "String" | "java.lang.String")
+        };
+        if !self.enums.is_empty() {
+            for method in &self.methods {
+                if method.arity == 0
+                    && !method.is_private
+                    && method.body.is_some()
+                    && self.enums.contains_key(&method.home)
+                    && method.returned.is_some_and(is_string)
+                {
+                    let member = (method.name.as_str().into(), MemberKind::Method);
+                    methods.entry(method.home).or_default().push(member);
+                }
+            }
+        }
+        let fields_of = |home: BodyIndex| {
+            let fields = declarations.body(home).map(|body| &body.fields);
+            let mut found: Vec<_> = fields
+                .into_iter()
+                .flatten()
+                .filter(|(_, field)| !field.is_private)
+                .filter_map(|(name, field)| {
+                    let index = field.variable?;
+                    let declared = self.variables.get(index.0)?;
+                    let is_read = declared.kind == VariableKind::Field
+                        && declared.is_string
+                        && !declared.is_static;
+                    is_read.then(|| (index.0, name.clone()))
+                })
+                .collect();
+            found.sort_unstable();
+            found.into_iter().map(|(_, name)| (name, MemberKind::Field))
+        };
+        let mut shared: Vec<SharedEnum> = self
+            .enums
+            .iter()
+            .filter(|(home, _)| is_shared(home))
+            .map(|(home, declared)| {
+                let mut members = methods.remove(home).unwrap_or_default();
+                members.extend(fields_of(*home));
+                if declared.has_bodies {
+                    members.clear();
+                }
+                SharedEnum {
+                    home: *home,
+                    members,
+                }
+            })
+            .collect();
+        shared.sort_unstable_by_key(|shared| shared.home);
+        shared
+    }
+}
+
 impl<'tree> Resolved<'tree> {
+    /// Forgets what was worked out of the calls in the file with one
+    /// [`Search`], so that it is worked out again with the next.
+    pub(crate) fn forget_calls(&mut self) {
+        self.known = super::callers::Known::default();
+        for method in &mut self.names.methods {
+            method.may_be_another = OnceCell::new();
+        }
+    }
+
+    /// The root of the file's syntax tree, a place outside every type.
+    pub(crate) fn root(&self) -> Option<Node<'tree>> {
+        self.names.root
+    }
+
     /// Whether part of the file did not parse, so that it may hold a
     /// constant or a call that is not seen.
     pub(crate) fn is_partial(&self) -> bool {
@@ -131,6 +227,22 @@ impl<'tree> Resolved<'tree> {
         source: &[u8],
         search: &Search<'_>,
     ) -> Option<BodyIndex> {
+        let (names, place) = self.type_held(variable, source)?;
+        if !names.last().is_some_and(|name| self.is_enum_word(name)) {
+            return None;
+        }
+        let home = search.assumed_class(&names, place)?;
+        self.names.enums.contains_key(&home).then_some(home)
+    }
+
+    /// The type that `variable` is declared to hold one object of, name by
+    /// name, and where it is written. `None` for an array, and for a name that
+    /// a type parameter of the file has too.
+    pub(crate) fn type_held(
+        &self,
+        variable: VariableIndex,
+        source: &[u8],
+    ) -> Option<(Vec<Box<str>>, usize)> {
         let declared = self.declared(variable)?.declared;
         // `Suite all[]` holds an array of them.
         let is_array = declared
@@ -141,16 +253,12 @@ impl<'tree> Resolved<'tree> {
         }
         let written = declared_type(declared)?;
         let names = type_names(written, source)?;
-        if !names.last().is_some_and(|name| self.is_enum_word(name)) {
-            return None;
-        }
         if let [only] = names.as_slice()
             && self.names.type_parameters.contains(&**only)
         {
             return None;
         }
-        let home = search.own_class(&names, written.start_byte())?;
-        self.names.enums.contains_key(&home).then_some(home)
+        Some((names, written.start_byte()))
     }
 
     /// What the loop `for (Suite suite : suites)` that declares `variable`
@@ -204,6 +312,18 @@ impl<'tree> Resolved<'tree> {
             .enums
             .get(&home)
             .is_some_and(|declared| declared.has_bodies)
+    }
+
+    /// The variables that are assigned `least` times or more, each by where
+    /// it is declared and how often, in the order of the file.
+    pub(crate) fn often_changed(&self, least: usize) -> Vec<(usize, usize)> {
+        let often = self.changes.iter().filter_map(|(variable, changes)| {
+            let place = self.declared(*variable)?.declared.start_byte();
+            (changes.len() >= least).then_some((place, changes.len()))
+        });
+        let mut often: Vec<_> = often.collect();
+        often.sort_unstable();
+        often
     }
 
     /// The field `name` that the type with the body `home` declares.
@@ -572,11 +692,24 @@ mod tests {
         )
     }
 
+    /// What the same class reads when `suite`, an enum, is in another file.
+    fn seal_far(suite: &str, members: &str) -> String {
+        let suite = format!("package org.harborline.docks;\n{suite}");
+        read(&[("Seal.java", &file(members)), ("Suite.java", &suite)])
+    }
+
     /// Checks each of `cases`: code in a class with [`SUITE`], and what it
-    /// reads.
+    /// reads, also when another file has the enum.
     fn check(cases: &[(&str, &str)]) {
         for (members, expected) in cases {
             assert_eq!(seal(&format!("{SUITE}\n{members}")), *expected, "{members}");
+            // No other file could name a `private` field, and the enum is not
+            // a part of `Seal` there.
+            let suite = SUITE.replace("private final", "final");
+            let members = members.replace("Seal.Suite", "Suite");
+            if !members.contains("<Suite>") {
+                assert_eq!(seal_far(&suite, &members), *expected, "far: {members}");
+            }
         }
     }
 
@@ -2034,22 +2167,18 @@ mod tests {
         let files = |header: &str| read(&[("Seal.java", &nested(header)), ("Dock.java", dock)]);
         assert_eq!(files(""), "MD5 SHA-1 SHA-256 SHA-256");
         assert_eq!(files("extends Dock"), "unknown unknown");
-        // An enum of another file is not read.
         let far = "package org.harborline.docks;\n\
                    enum Kind { A(\"MD5\"); final String text; Kind(String text) { this.text = text; } }\n";
         let near = file(
             "void a(Kind k) { MessageDigest.getInstance(k.text); }\n\
              void b() { MessageDigest.getInstance(Kind.A.text); }",
         );
-        assert_eq!(
-            read(&[("Seal.java", &near), ("Kind.java", far)]),
-            "unknown unknown"
-        );
+        assert_eq!(read(&[("Seal.java", &near), ("Kind.java", far)]), "MD5 MD5");
     }
 
     #[test]
     fn a_file_that_does_not_parse_leaves_only_defaults() {
-        check(&[
+        for (members, expected) in [
             (
                 "void a(Suite s) { MessageDigest.getInstance(s.text()); }\nvoid b() { int = ; }",
                 "MD5? SHA-1? SHA-256?",
@@ -2062,7 +2191,16 @@ mod tests {
                 "void a() { MessageDigest.getInstance(Suite.NEW.text); }\nvoid b() { int = ; }",
                 "SHA-256?",
             ),
-        ]);
+        ] {
+            assert_eq!(seal(&format!("{SUITE}\n{members}")), expected, "{members}");
+            // All of an enum of another file can be known.
+            let suite = SUITE.replace("private final", "final");
+            let plain = expected.replace('?', "");
+            assert_eq!(seal_far(&suite, members), plain, "{members}");
+            let broken = format!("{suite} class Rest {{ int = ; }}");
+            let (only, _) = members.split_once('\n').unwrap();
+            assert_eq!(seal_far(&broken, only), expected, "{members}");
+        }
     }
 
     #[test]
@@ -2090,6 +2228,7 @@ mod tests {
             ),
         ] {
             assert_eq!(seal(&format!("{kinds}\n{members}")), expected, "{members}");
+            assert_eq!(seal_far(kinds, members), expected, "far: {members}");
         }
     }
 }

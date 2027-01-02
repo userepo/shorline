@@ -55,7 +55,8 @@
 //! is all it can hold when the method or constructor is `private`, or an
 //! enum's constructor, and every use of it in the file is read.
 //!
-//! A name can also come through an enum of the file: `x.field`, a call of a
+//! A name can also come through an enum, of the file or, in a second scan, of
+//! another file of the tree: `x.field`, a call of a
 //! method that the enum declares with no parameters, or `x.name()`, where
 //! `x` is a constant written out or a name declared with the enum's type.
 //! Each constant that `x` can hold gives what the constructors it runs
@@ -228,12 +229,18 @@
 //!   limit, such as 64 steps up from a type to its supertypes, counts for
 //!   nothing: the name is read as its own file alone shows it. The searches
 //!   for one file also share a limit. Where they pass it, the whole file is
+//!   read without enums of other files. Where that passes it too, the file is
 //!   read without names joined with `+`, constants of libraries, and fields
-//!   of other files that are not `final`.
+//!   of other files that are not `final` either.
+//! - What an enum gives code of other files is worked out in the scan of its
+//!   own file, which has a limit too: the members of an enum past it are not
+//!   read.
 //! - A field of another file that is `static` and not `final` is a
 //!   default, whether the code names its class or inherits it. It is not
 //!   read in a file that assigns anything of its name, since which field
-//!   the assignment changes is not told apart. An inherited field of the
+//!   the assignment changes is not told apart. Where the name comes
+//!   through an enum of another file, and a third file declares the field,
+//!   the enum's file may not assign it either. An inherited field of the
 //!   same file is read only when it is `final`, for the same reason.
 //! - A type that no file of the index declares is passed over. When a class
 //!   inherits a constant or a member type from such a type, or the file's
